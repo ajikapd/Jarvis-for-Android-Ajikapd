@@ -51,8 +51,16 @@ class WakeWordEngine(
 
     private val commandPcm = ArrayList<Float>(SAMPLE_RATE * 6)
 
+    /**
+     * Звук идёт из потока микрофона, а отмена, внешний вызов и таймеры — из других потоков.
+     * Без общего замка буфер команды очищался посреди чтения (вылет IndexOutOfBounds в finishCommand).
+     */
+    private val lock = Any()
+
     /** Прервать ожидание команды извне: кнопка отмены или вход в Live. */
-    fun cancelListening() {
+    fun cancelListening() = synchronized(lock) { cancelListeningLocked() }
+
+    private fun cancelListeningLocked() {
         if (state == WakeWordState.IDLE) return
         clearHangover()
         clearPcm()
@@ -62,7 +70,9 @@ class WakeWordEngine(
         state = WakeWordState.IDLE
     }
 
-    fun notifyExternalWake() {
+    fun notifyExternalWake() = synchronized(lock) { notifyExternalWakeLocked() }
+
+    private fun notifyExternalWakeLocked() {
         if (state != WakeWordState.IDLE) return
         val now = System.currentTimeMillis()
         clearHangover()
@@ -81,11 +91,13 @@ class WakeWordEngine(
         commandTimeoutJob?.cancel()
         commandTimeoutJob = scope.launch {
             delay(maxCommandDurationMs)
-            finishCommand(lastPartial)
+            synchronized(lock) { finishCommand(lastPartial) }
         }
     }
 
-    fun onAudioChunk(samples: FloatArray) {
+    fun onAudioChunk(samples: FloatArray) = synchronized(lock) { onAudioChunkLocked(samples) }
+
+    private fun onAudioChunkLocked(samples: FloatArray) {
         if (state == WakeWordState.LISTENING || state == WakeWordState.AWAITING_COMMAND) {
             appendPcm(samples)
         }
@@ -125,7 +137,7 @@ class WakeWordEngine(
                     }
                     commandTimeoutJob = scope.launch {
                         delay(maxCommandDurationMs)
-                        finishCommand(lastPartial)
+                        synchronized(lock) { finishCommand(lastPartial) }
                     }
                     if (result.isEndpoint) {
                         finishCommand(seeded)
@@ -186,11 +198,7 @@ class WakeWordEngine(
         session.reset()
         clearHangover()
 
-        val pcmSnapshot = if (commandPcm.isEmpty()) FloatArray(0) else {
-            FloatArray(commandPcm.size).also { out ->
-                for (i in commandPcm.indices) out[i] = commandPcm[i]
-            }
-        }
+        val pcmSnapshot = commandPcm.toFloatArray()
         val streaming = withPendingPrefix(rawText.stripWakeWord())
         val refined = if (pcmSnapshot.isNotEmpty()) {
             refineWithPcm?.invoke(pcmSnapshot, streaming)
@@ -234,7 +242,7 @@ class WakeWordEngine(
     /** Чужая речь не становится командой, а окно ожидания дослушивается до своего срока. */
     private fun rejectForeignVoice(rawText: String): Boolean {
         if (rawText.isBlank() || commandPcm.isEmpty()) return false
-        val pcm = FloatArray(commandPcm.size) { commandPcm[it] }
+        val pcm = commandPcm.toFloatArray()
         val awaited = state == WakeWordState.AWAITING_COMMAND
         if (voiceAllowed(pcm, awaited)) return false
         session.reset()
@@ -332,16 +340,20 @@ class WakeWordEngine(
         awaitTimeoutJob?.cancel()
         awaitTimeoutJob = scope.launch {
             delay(awaitCommandTimeoutMs)
-            if (state == WakeWordState.AWAITING_COMMAND) {
-                pendingCommandPrefix = ""
-                state = WakeWordState.IDLE
-                awaitTimeoutJob = null
-                session.reset()
+            synchronized(lock) {
+                if (state == WakeWordState.AWAITING_COMMAND) {
+                    pendingCommandPrefix = ""
+                    state = WakeWordState.IDLE
+                    awaitTimeoutJob = null
+                    session.reset()
+                }
             }
         }
     }
 
-    fun listenForFollowUp(timeoutMs: Long = DEFAULT_AWAIT_COMMAND_TIMEOUT_MS) {
+    fun listenForFollowUp(timeoutMs: Long = DEFAULT_AWAIT_COMMAND_TIMEOUT_MS) = synchronized(lock) { listenForFollowUpLocked(timeoutMs) }
+
+    private fun listenForFollowUpLocked(timeoutMs: Long) {
         commandTimeoutJob?.cancel()
         commandTimeoutJob = null
         pendingCommandPrefix = ""
@@ -350,10 +362,12 @@ class WakeWordEngine(
         awaitTimeoutJob?.cancel()
         awaitTimeoutJob = scope.launch {
             delay(timeoutMs)
-            if (state == WakeWordState.AWAITING_COMMAND) {
-                state = WakeWordState.IDLE
-                awaitTimeoutJob = null
-                session.reset()
+            synchronized(lock) {
+                if (state == WakeWordState.AWAITING_COMMAND) {
+                    state = WakeWordState.IDLE
+                    awaitTimeoutJob = null
+                    session.reset()
+                }
             }
         }
         session.reset()

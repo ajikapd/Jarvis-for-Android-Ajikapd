@@ -26,6 +26,8 @@ internal object NotificationPrivacy {
     /** Лимит длины сохраняемого текста уведомления. */
     const val MAX_TEXT_CHARS: Int = 200
 
+    private const val MASK_MARGIN: Int = 40
+
     /** Длина заголовка в summary наблюдения. */
     private const val SUMMARY_TITLE_CHARS: Int = 40
 
@@ -35,7 +37,9 @@ internal object NotificationPrivacy {
         if (SensitivityClassifier.isSensitivePackage(packageName)) {
             return if (text.isBlank()) "" else MASK
         }
-        return SensitivityClassifier.mask(text).take(MAX_TEXT_CHARS)
+        // Регулярки маскировки по многокилобайтному тексту на главном потоке вешали окно на минуты.
+        // Запас длиннее любого номера карты (до 23 знаков), чтобы номер на границе обрезки был скрыт.
+        return SensitivityClassifier.mask(text.take(MAX_TEXT_CHARS + MASK_MARGIN)).take(MAX_TEXT_CHARS)
     }
 
     /** Короткий заголовок для summary наблюдения (тоже без секретов). */

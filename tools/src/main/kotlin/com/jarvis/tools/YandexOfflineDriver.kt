@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.app.KeyguardManager
 import android.content.Context
 import android.os.PowerManager
@@ -19,7 +21,7 @@ internal class YandexOfflineDriver(
         if (!power.isInteractive || keyguard.isKeyguardLocked) return PlayerResult.LOCKED
         if (!ScreenController.isAvailable()) return PlayerResult.NO_ACCESS
         val launch = context.packageManager.getLaunchIntentForPackage(PACKAGE) ?: return PlayerResult.FAILED
-        context.startActivity(launch)
+        context.launchActivity(launch)
         val deadline = System.currentTimeMillis() + SCREEN_WAIT_MS
         while (System.currentTimeMillis() < deadline) {
             val button = ScreenController.visibleNodes().firstOrNull { it.contentDescription == PLAY_LABEL }

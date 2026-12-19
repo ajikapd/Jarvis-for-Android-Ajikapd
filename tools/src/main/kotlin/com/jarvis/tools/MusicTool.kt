@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Context
@@ -77,9 +79,18 @@ class MusicTool(private val context: Context) : Tool {
             .ifBlank { if (query.isBlank()) "favorites" else "track" }
         return try {
             when (action) {
-                "play" -> play(call.requestId, query, scope)
-                "pause" -> transport(call.requestId, "pause") { it.pause() }
-                "resume", "unpause" -> transport(call.requestId, "resume") { it.play() }
+                "play" -> {
+                    MediaDuck.markPlayCommand()
+                    play(call.requestId, query, scope)
+                }
+                "pause" -> {
+                    MediaDuck.markPauseCommand(context)
+                    transport(call.requestId, "pause") { it.pause() }
+                }
+                "resume", "unpause" -> {
+                    MediaDuck.markPlayCommand()
+                    transport(call.requestId, "resume") { it.play() }
+                }
                 "next" -> transport(call.requestId, "next") { it.skipToNext() }
                 "previous", "prev" -> transport(call.requestId, "previous") { it.skipToPrevious() }
                 "forward" -> transport(call.requestId, "forward") { it.fastForward() }
@@ -331,7 +342,7 @@ class MusicTool(private val context: Context) : Tool {
         val attempts = listOfNotNull(preferred, null).distinct()
         for (pkg in attempts) {
             val ok = runCatching {
-                context.startActivity(buildIntent(pkg))
+                context.launchActivity(buildIntent(pkg))
                 true
             }.getOrDefault(false)
             if (ok) {

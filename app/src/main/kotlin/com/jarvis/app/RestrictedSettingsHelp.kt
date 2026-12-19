@@ -23,7 +23,10 @@ object RestrictedSettingsHelp {
             "Если пункта ⋮ нет, подождите 1–2 минуты после установки и повторите."
 
     fun thenOpen(activity: Activity, open: () -> Unit) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        // Подсказка нужна, только если блокировка действует (Android 13+, не из магазина, ещё не снята).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            !com.jarvis.onboarding.PermissionsHelper.restrictedSettingsBlocked(activity)
+        ) {
             open()
             return
         }
@@ -36,9 +39,6 @@ object RestrictedSettingsHelp {
     }
 
     fun openAppInfo(activity: Activity) {
-        activity.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        com.jarvis.onboarding.PermissionsHelper.openAppDetailSettings(activity)
     }
 }

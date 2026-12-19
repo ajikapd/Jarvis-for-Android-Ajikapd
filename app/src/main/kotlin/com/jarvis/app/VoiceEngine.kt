@@ -27,6 +27,7 @@ import com.jarvis.wakeword.OwwWakeSpotter
 import com.jarvis.wakeword.RecentAudio
 import com.jarvis.wakeword.WakeSpeechGate
 import com.jarvis.wakeword.WakeWordState
+import com.jarvis.tools.MediaDuck
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +54,7 @@ class VoiceEngine(
     private val wakeEnabled: Boolean = true,
 ) {
     private val sessionId = "V${++sessionCounter}"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + SafeCoroutines.handler("voice"))
     private var audioCapture: AudioCapture? = null
     private var asrSession: AsrSession? = null
     private var offlineAsr: OfflineMultilingualAsr? = null
@@ -76,6 +77,13 @@ class VoiceEngine(
     @Volatile private var disposed = false
     /** Пока Brain/LLM думает — не гоняем ASR (иначе tok/s падает в 2–3 раза). */
     @Volatile var processingBusy: Boolean = false
+    /** Слух — из Rust-ядра (FreeCore): «Джарвис», конец фразы и распознавание быстрее и точнее. */
+    @Volatile private var coreMode = false
+    /** Ядро сейчас слушает команду (после «Джарвис» или кнопки). */
+    @Volatile private var coreListening = false
+    private var followUpJob: kotlinx.coroutines.Job? = null
+    /** Live: не начинать новую фразу раньше (ответ ещё не начался). */
+    @Volatile private var liveRelistenAt = 0L
     private var overlayView: android.view.View? = null
     private var overlayScope: CoroutineScope? = null
     /** PCM буфер для live/continuous режима (offline refine на endpoint). */
@@ -95,7 +103,8 @@ class VoiceEngine(
     /** Запуск асинхронный — модель грузится в фоне, main-поток не блокируется (иначе ANR). */
     fun start(): Boolean {
         log("starting")
-        restoreVolume()
+        clearLegacyHushPrefs()
+        MediaDuck.onAssistantIdle(app)
         JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.STARTING))
         if (!AudioCapture(app).hasPermission()) {
             log("RECORD_AUDIO permission denied (adb shell pm grant com.jarvis.assistant android.permission.RECORD_AUDIO)")
@@ -103,6 +112,15 @@ class VoiceEngine(
             return false
         }
 
+        // Слово активации + команда: слух из Rust-ядра, если оно есть и не падало на этом телефоне.
+        if (JarvisSettings.coreHearing(app) && FreeCore.available(app) &&
+            !NativeGuard.isOff(app, NativeGuard.CORE_HEARING)
+        ) return startCore()
+        return startLegacy()
+    }
+
+    /** Старый конвейер (sherpa + KWS): если ядра нет или оно не запустилось на этом телефоне. */
+    private fun startLegacy(): Boolean {
         val modelsRoot = File(app.getExternalFilesDir(null), "models")
         val ruDir = File(modelsRoot, AsrModelSpec.RU_STREAMING.dirName)
         if (!ruDir.isDirectory) ruDir.mkdirs()
@@ -221,6 +239,7 @@ class VoiceEngine(
                         // «Джарвис» и шум — молчим. Слушать команду при этом уже начали.
                         if (!wakeVoiceConfirmed()) {
                             log("wake suppressed: second voice check")
+                            speaker?.onWakeRejectedHeard()
                             wakeWordEngine?.cancelListening()
                             kwsSpotter?.armForNextWake(cooldownMs = 0)
                             keywordSpotter?.reset()
@@ -231,6 +250,7 @@ class VoiceEngine(
                         JarvisEvents.publish(AssistantEvent.WakeDetected)
                         JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.LISTENING))
                         speaker?.onWakeDetected(chime = !bargeWake)
+                        if (!bargeWake) MediaDuck.onWake(app)
                         bargeWake = false
                         onWake()
                     }
@@ -253,7 +273,7 @@ class VoiceEngine(
                         } else if (req.text.lowercase().trim() in SELF_ECHO) {
                             log("ignoring self-echo \"${req.text}\"")
                         } else {
-                            log("req=\"${req.text}\"")
+                            log("request received (${req.text.length} chars)")
                             JarvisEvents.publish(AssistantEvent.RequestReceived(req.text))
                             JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.THINKING))
                             onRequest(req)
@@ -460,70 +480,15 @@ class VoiceEngine(
     private val audioManager = app.getSystemService(android.media.AudioManager::class.java)
     /** Звук видео или музыки: подавление эха убирает его из микрофона, как и свою речь. */
     @Volatile private var mediaPlaying = false
-    private var hushRequest: android.media.AudioFocusRequest? = null
-    private var hushAtMs = 0L
 
-    /**
-     * Подавления эха мало: на время разговора видео должно замолчать. Приложения вроде YouTube
-     * уступают звук сами, а TikTok нет, тогда пока мы слушаем, громкость убавлена.
-     */
-    private fun hushMedia() {
-        if (hushRequest != null) return
-        val request = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setOnAudioFocusChangeListener { }
-            .build()
-        val result = audioManager?.requestAudioFocus(request)
-        hushRequest = request
-        hushAtMs = SystemClock.elapsedRealtime()
-        VoiceHealthLog.write(app, "media hush result=$result")
-    }
-
-    private fun releaseHush() {
-        restoreVolume()
-        val request = hushRequest ?: return
-        hushRequest = null
-        audioManager?.abandonAudioFocusRequest(request)
-        VoiceHealthLog.write(app, "media hush released")
-    }
-
-    private fun syncHush(speaking: Boolean) {
-        val listening = wakeWordEngine?.state.let { it != null && it != WakeWordState.IDLE } ||
-            hybridAsr?.isTurnActive() == true
-        val now = SystemClock.elapsedRealtime()
-        val settled = now - hushAtMs >= HUSH_DIP_DELAY_MS
-        if (hushRequest != null && listening && !speaking && settled && mediaPlaying) dipVolume()
-        if (!listening || speaking) restoreVolume()
-        if (hushRequest == null || listening || speaking || processingBusy) return
-        val playEnd = speaker?.lastPlayEndAtMs ?: 0L
-        if (now - hushAtMs >= HUSH_MIN_MS && now - playEnd >= HUSH_AFTER_SPEECH_MS) releaseHush()
-    }
-
-    private fun dipVolume() {
-        val am = audioManager ?: return
-        val prefs = JarvisSettings.prefs(app)
-        if (prefs.contains(HUSH_VOLUME_KEY)) return
-        val current = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-        val low = (am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) * HUSH_VOLUME_SHARE).toInt().coerceAtLeast(1)
-        if (current <= low) return
-        // Запись на диск первой: если приложение упадёт, громкость вернётся при запуске.
-        prefs.edit().putInt(HUSH_VOLUME_KEY, current).commit()
-        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, low, 0)
-        VoiceHealthLog.write(app, "media volume dip $current -> $low")
-    }
-
-    private fun restoreVolume() {
+    /** Снять устаревший prefs-duck от pre-MediaDuck сборок (чтобы громкость не «залипала»). */
+    private fun clearLegacyHushPrefs() {
         val prefs = JarvisSettings.prefs(app)
         if (!prefs.contains(HUSH_VOLUME_KEY)) return
         val saved = prefs.getInt(HUSH_VOLUME_KEY, 0)
         audioManager?.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, saved, 0)
         prefs.edit().remove(HUSH_VOLUME_KEY).apply()
-        VoiceHealthLog.write(app, "media volume restored $saved")
+        VoiceHealthLog.write(app, "legacy hush prefs cleared → $saved")
     }
 
     /** Микрофон с подавлением эха только на время своей речи; итог окна идёт в журнал для разбора. */
@@ -532,7 +497,6 @@ class VoiceEngine(
         // Паузы между кусками ответа не должны дёргать источник микрофона.
         val sp = speaker
         mediaPlaying = audioManager?.isMusicActive == true
-        syncHush(speaking)
         audioCapture?.echoCancel = speaking || mediaPlaying ||
             (sp != null && SystemClock.elapsedRealtime() - sp.lastPlayEndAtMs < ECHO_HOLD_MS)
         if (!wasSpeaking && speaking) {
@@ -542,10 +506,13 @@ class VoiceEngine(
             recentAudio.clear()
             bargeOwwAt = 0L
             bargeKeywordAt = 0L
+            MediaDuck.onSpeaking(app)
         }
         if (wasSpeaking && !speaking) {
             VoiceHealthLog.write(app, "speech end owwPeak=${"%.3f".format(bargePeak)}")
             bargePeak = 0f
+            // После ответа — restore; «пауза» уже помечена через MusicTool → медиа не возобновится.
+            if (!coreListening && !processingBusy) MediaDuck.onAssistantIdle(app)
         }
         wasSpeaking = speaking
     }
@@ -654,8 +621,170 @@ class VoiceEngine(
     }
 
     val isIdle: Boolean
-        get() = speaker?.speaking != true && !processingBusy &&
+        get() = if (coreMode) speaker?.speaking != true && !processingBusy && !coreListening
+        else speaker?.speaking != true && !processingBusy &&
             wakeWordEngine?.state == WakeWordState.IDLE && hybridAsr?.isTurnActive() != true
+
+    // ── слух из ядра ────────────────────────────────────────────────────────
+
+    /** «Джарвис» услышан (ядром или кнопкой): то же, что делал старый конвейер. */
+    private fun coreWake(listenNow: Boolean) {
+        followUpJob?.cancel()
+        coreListening = true
+        if (listenNow) {
+            bargeWake = speaker?.speaking == true
+            FreeCore.listenNow()
+        }
+        // Сначала пик (sonification), потом MediaDuck: иначе EXCLUSIVE+duck MUSIC
+        // глотал сигнал активации на фоне музыки.
+        JarvisEvents.publish(AssistantEvent.WakeDetected)
+        JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.LISTENING))
+        speaker?.onWakeDetected(chime = !bargeWake)
+        if (!bargeWake) MediaDuck.onWake(app)
+        bargeWake = false
+        onWake()
+    }
+
+    private fun startCore(): Boolean {
+        coreMode = true
+        log("слух из Rust-ядра")
+        scope.launch {
+            try {
+                // Нативный вылет при загрузке ядра — метка останется, и следующий запуск пойдёт по старому пути.
+                NativeGuard.run(app, NativeGuard.CORE_HEARING) {
+                    FreeCore.get(app) // загрузка ядра и моделей — здесь, в фоне
+                }
+                FreeCore.ear = object : FreeCore.Ear {
+                    override fun onWake() {
+                        val captureEpoch = FreeCore.captureEpoch
+                        scope.launch {
+                            if (FreeCore.captureSuspended || FreeCore.captureEpoch != captureEpoch) return@launch
+                            bargeWake = speaker?.speaking == true
+                            coreWake(listenNow = false)
+                        }
+                    }
+
+                    override fun onWakeRejected(score: Double, voice: Double) {
+                        scope.launch {
+                            log("wake rejected score=$score voice=$voice — пик «слышал»")
+                            speaker?.onWakeRejectedHeard()
+                        }
+                    }
+
+                    override fun onPartial(text: String) {
+                        val captureEpoch = FreeCore.captureEpoch
+                        scope.launch {
+                            if (!FreeCore.captureSuspended && FreeCore.captureEpoch == captureEpoch) publishPartial(text)
+                        }
+                    }
+
+                    override fun onPhrase(text: String) {
+                        val captureEpoch = FreeCore.captureEpoch
+                        scope.launch {
+                            if (FreeCore.captureSuspended || FreeCore.captureEpoch != captureEpoch) return@launch
+                            FreeCommands.closeWindow()
+                            coreListening = false
+                            liveRelistenAt = SystemClock.elapsedRealtime() + LIVE_GAP_MS
+                            // Duck держим до TTS/idle — иначе «громче» и пауза ломаются restore'ом.
+                            if (text.lowercase().trim() in SELF_ECHO) {
+                                log("ignoring self-echo \"$text\"")
+                                MediaDuck.onAssistantIdle(app)
+                                return@launch
+                            }
+                            log("core request received (${text.length} chars)")
+                            JarvisEvents.publish(AssistantEvent.RequestReceived(text))
+                            JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.THINKING))
+                            onRequest(UserRequest(text = text, source = com.jarvis.core.common.model.RequestSource.VOICE))
+                        }
+                    }
+
+                    override fun onNoCommand() {
+                        scope.launch {
+                            FreeCommands.closeWindow()
+                            coreListening = false
+                            MediaDuck.onAssistantIdle(app)
+                            JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.READY))
+                        }
+                    }
+
+                    override fun onIdle() {
+                        scope.launch {
+                            // Фраза уже ушла в onPhrase (там coreListening сброшен) — тут только «зависшее» ожидание.
+                            if (!coreListening) return@launch
+                            delay(300) // «request» приходит раньше смены состояния; даём ему дойти
+                            if (!coreListening) return@launch
+                            log("ядро вернулось к ожиданию без фразы")
+                            coreListening = false
+                            MediaDuck.onAssistantIdle(app)
+                            if (!processingBusy) JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.READY))
+                        }
+                    }
+                }
+                FreeCore.voiceLock(JarvisSettings.voiceLock(app))
+                FreeCore.wakeSensitivity(JarvisSettings.wakeSensitivity(app))
+                NativeGuard.run(app, NativeGuard.CORE_HEARING) { FreeCore.power(app, true) }
+                // ASR has started loading before the Free voice engine.
+                speaker = JarvisSpeaker(app)
+                // power() starts Rust asynchronously. Do not announce READY or open
+                // a Live turn until ASR and the actual microphone are ready.
+                while (!disposed && FreeCore.status() == "STARTING") delay(100)
+                if (disposed) {
+                    FreeCore.power(app, false)
+                    return@launch
+                }
+                check(FreeCore.status() !in setOf("ERROR", "OFFLINE", "STARTING")) { "Rust hearing startup failed" }
+                // Пока Джарвис говорит, ядро не принимает его голос за «Джарвис» и команду.
+                // Live: ядро слушает следующую фразу без слова активации, когда Джарвис договорил.
+                scope.launch {
+                    var was = false
+                    var liveWas = false
+                    while (!disposed) {
+                        val now = speaker?.speaking == true
+                        if (now != was) {
+                            FreeCore.setSpeaking(now)
+                            if (now) MediaDuck.onSpeaking(app)
+                            else if (!coreListening && !processingBusy) MediaDuck.onAssistantIdle(app)
+                            was = now
+                        }
+                        val live = (liveMode || !wakeEnabled || VoiceController.liveTalk) && !VoiceController.liveMuted
+                        if (live != liveWas) {
+                            log(if (live) "live talk on (ядро)" else "live talk off (ядро)")
+                            if (!live && coreListening) {
+                                coreListening = false
+                                FreeCore.cancelListen()
+                            }
+                            liveWas = live
+                        }
+                        if (live && !now && !coreListening && !processingBusy &&
+                            SystemClock.elapsedRealtime() >= liveRelistenAt &&
+                            SystemClock.elapsedRealtime() - (speaker?.lastPlayEndAtMs ?: 0L) > 250
+                        ) {
+                            coreListening = true
+                            // Live без слова: фразу принимаем только от владельца — не от видео рядом.
+                            FreeCore.listenVerified()
+                        }
+                        delay(80)
+                    }
+                }
+                log("KWS listening (джарвис) — ядро")
+                if (!coreListening && !processingBusy && FreeCore.status() == "READY") {
+                    JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.READY))
+                }
+            } catch (e: Throwable) {
+                // Ядро не поднялось (нет библиотеки под этот процессор, микрофон AAudio не открылся,
+                // модели не скопировались): не оставляем человека без слуха — старый конвейер.
+                log("core start failed: ${e.message} — старый слух")
+                CrashReports.record(app, "слух ядра не запустился, включён старый", e)
+                FreeCore.ear = null
+                runCatching { FreeCore.power(app, false) }
+                runCatching { speaker?.release() }
+                speaker = null
+                coreMode = false
+                if (!disposed) startLegacy()
+            }
+        }
+        return true
+    }
 
     /** Запись образца голоса: на это время детекторы и команды не получают звук. */
     fun recordSample(durationMs: Int, done: (FloatArray) -> Unit) {
@@ -705,9 +834,14 @@ class VoiceEngine(
 
     /** Кнопка микрофона: то же, что сказать слово активации, в том числе поверх речи. */
     fun manualWake() {
+        if (coreMode) {
+            coreWake(listenNow = true)
+            return
+        }
         val engine = wakeWordEngine ?: return
         bargeWake = speaker?.speaking == true
-        if (!bargeWake && audioManager?.isMusicActive == true) hushMedia()
+        speaker?.onWakeDetected(chime = !bargeWake)
+        if (!bargeWake) MediaDuck.onWake(app)
         kwsSpotter?.disarm()
         keywordSpotter?.reset()
         engine.notifyExternalWake()
@@ -716,10 +850,21 @@ class VoiceEngine(
 
     /** Отмена запроса кнопкой: перестать слушать и вернуться к ожиданию слова. */
     fun cancelTurn() {
+        followUpJob?.cancel()
+        FreeCommands.cancelExecution(clearPending = true)
+        FreeCommands.closeWindow()
+        if (coreMode) {
+            coreListening = false
+            FreeCore.cancelListen()
+            stopSpeaking()
+            MediaDuck.onAssistantIdle(app)
+            return
+        }
         wakeWordEngine?.cancelListening()
         kwsSpotter?.armForNextWake(cooldownMs = 0)
         keywordSpotter?.reset()
         stopSpeaking()
+        MediaDuck.onAssistantIdle(app)
     }
 
     private fun handleWakeChunk(samples: FloatArray) {
@@ -801,7 +946,7 @@ class VoiceEngine(
                         "voiced=${speechGate.voicedChunks()} floor=${"%.5f".format(speechGate.noiseFloor)}",
                 )
                 log("KWS джарвис hit oww=$owwHit sherpa=$keywordHit → listen command (KWS off)")
-                if (mediaPlaying) hushMedia()
+                MediaDuck.onWake(app)
                 kws.disarm()
                 keywordSpotter?.reset()
                 engine.notifyExternalWake()
@@ -932,6 +1077,7 @@ class VoiceEngine(
                 return@launch
             }
             var out = text.trim()
+            var ambiguous = false
             val heard = synchronized(livePcmLock) { FloatArray(livePcm.size) { i -> livePcm[i] } }
             if (out.isNotBlank() && heard.isNotEmpty() && !commandVoiceAllowed(heard, awaitedRaw = liveRefine)) {
                 synchronized(livePcmLock) { livePcm.clear() }
@@ -951,6 +1097,9 @@ class VoiceEngine(
                     offlineMulti = refined?.multilingual,
                     englishPass = refined?.english,
                 )
+                ambiguous = refined?.multilingual?.takeIf { it.isNotBlank() }?.let {
+                    com.jarvis.core.nlp.AsrPhraseNormalizer.normalize(it) != com.jarvis.core.nlp.AsrPhraseNormalizer.normalize(streaming)
+                } == true
                 if (com.jarvis.core.nlp.AsrPhraseNormalizer.isIncompleteCommand(out)) {
                     pendingLivePrefix = out
                     log("incomplete live utterance \"$out\" — wait for more")
@@ -969,20 +1118,31 @@ class VoiceEngine(
             if (audioCapture?.isRecording != true && !disposed) {
                 audioCapture?.start(scope)
             }
-            log("hybrid final provider=${tel.asrProvider} route=${tel.asrRoute} reason=${tel.asrRouteReason} \"$out\"")
+            log("hybrid final provider=${tel.asrProvider} route=${tel.asrRoute} reason=${tel.asrRouteReason} chars=${out.length}")
             android.util.Log.i("Jarvis.Asr", tel.summary())
             if (out.isBlank()) return@launch
-            val request = UserRequest(text = out)
+            val request = UserRequest(text = out, source = com.jarvis.core.common.model.RequestSource.VOICE, ambiguousAsr = ambiguous)
             JarvisEvents.publish(AssistantEvent.RequestReceived(request.text))
             JarvisEvents.publish(AssistantEvent.StateChanged(AssistantState.THINKING))
             onRequest(request)
         }
     }
 
+    /** Brain закончил ход: если не слушаем и не говорим — закрыть duck-окно. */
+    fun onProcessingSettled() {
+        if (isIdle) MediaDuck.onAssistantIdle(app)
+    }
+
     fun stop() {
-        releaseHush()
+        followUpJob?.cancel()
+        FreeCommands.closeWindow()
+        MediaDuck.onAssistantIdle(app)
         log("stopping")
         disposed = true
+        if (coreMode) {
+            FreeCore.ear = null
+            runCatching { FreeCore.power(app, false) }
+        }
         hybridAsr?.cancelTurn()
         hybridAsr = null
         pauseCaptureForCloudAsr = false
@@ -1070,8 +1230,22 @@ class VoiceEngine(
     }
 
     /** Слушать follow-up без wake: подтверждение, уточнение или продолжение разговора. */
-    fun listenForFollowUp(timeoutMs: Long) {
-        wakeWordEngine?.listenForFollowUp(timeoutMs)
+    fun listenForFollowUp(timeoutMs: Long, hint: String? = null) {
+        followUpJob?.cancel()
+        followUpJob = scope.launch {
+            // Хвост динамика уже не должен попасть в ASR новой реплики.
+            delay(250)
+            if (disposed || speaker?.speaking == true || processingBusy) return@launch
+            if (hint != null) FreeCommands.window(timeoutMs, hint)
+            if (coreMode) {
+                // Та же проверка владельца, что у обычного продолжения разговора.
+                coreListening = true
+                FreeCore.setSpeaking(false)
+                FreeCore.listenWindow(timeoutMs)
+            } else wakeWordEngine?.listenForFollowUp(timeoutMs)
+            delay(timeoutMs)
+            if (hint != null) FreeCommands.closeWindow()
+        }
     }
 
     /** Плавающий орб — OverlayOrbService (ядро + мини-меню). Старый CoreView не поднимаем. */
@@ -1197,10 +1371,7 @@ class VoiceEngine(
         private const val FOLLOW_UP_IMPOSTOR_MARGIN = 0.05f
         private const val SECOND_CHECK_FRESH_MS = 20_000L
         private const val ECHO_HOLD_MS = 700L
-        private const val HUSH_MIN_MS = 1_500L
-        private const val HUSH_AFTER_SPEECH_MS = 800L
-        private const val HUSH_DIP_DELAY_MS = 300L
-        private const val HUSH_VOLUME_SHARE = 0.15f
+        /** Старый duck через SharedPreferences (до MediaDuck) — чистим при старте. */
         private const val HUSH_VOLUME_KEY = "hush_saved_volume"
         private const val WAKE_HOLDOFF_AFTER_SPEECH_MS = 1_500L
         /** 1.5 с при 16 кГц: слово и немного до него. */
@@ -1211,6 +1382,8 @@ class VoiceEngine(
         private const val MIC_RESTART_GAP_MS = 30_000L
         private var sessionCounter = 0
         val SELF_ECHO = setOf("слушаю сэр", "слушаю, сэр", "слушаю")
+        /** Live на ядре: пауза после фразы, пока ответ не начался (иначе ядро слушало бы в пустоту). */
+        const val LIVE_GAP_MS = 900L
     }
 }
 
@@ -1321,6 +1494,19 @@ object VoiceController {
         if (liveMode) isLiveSession = true
         val action = if (liveMode) VoiceService.ACTION_LIVE_START else VoiceService.ACTION_START
         Log.i(TAG, "pipeline start entry=$entry live=$liveMode running=$isRunning")
+        // Служба уже слушает: обычная команда, без обещания системе «покажу уведомление»
+        // (лишнее обещание при быстрых нажатиях и было причиной вылетов на Samsung/Honor).
+        if (isRunning && hasEngine) {
+            val sent = runCatching {
+                context.startService(
+                    Intent(context, VoiceService::class.java).apply {
+                        this.action = action
+                        putExtra(VoiceService.EXTRA_ENTRY, entry)
+                    },
+                )
+            }.isSuccess
+            if (sent) return
+        }
         // Из фона Android 12+ не даёт запускать службу с микрофоном: не роняем вызывающий процесс.
         runCatching {
             context.startForegroundService(
@@ -1379,13 +1565,16 @@ object VoiceController {
         activeEngine?.endStreamSpeak(onComplete) ?: onComplete()
     }
 
-    fun listenForFollowUp(timeoutMs: Long = com.jarvis.core.nlp.ConversationWindow.CONFIRMATION_MS) {
-        activeEngine?.listenForFollowUp(timeoutMs)
+    fun listenForFollowUp(timeoutMs: Long = com.jarvis.core.nlp.ConversationWindow.CONFIRMATION_MS, hint: String? = null) {
+        activeEngine?.listenForFollowUp(timeoutMs, hint)
     }
 
     /** Пауза ASR на время Brain/LLM (иначе tok/s падает из‑за конкуренции CPU). */
     fun setProcessingBusy(busy: Boolean) {
-        activeEngine?.processingBusy = busy
+        val engine = activeEngine
+        engine?.processingBusy = busy
+        // Команда без TTS (громче/пауза и т.п.): duck надо снять, когда Brain закончил.
+        if (!busy) engine?.onProcessingSettled()
     }
 
     fun showOverlay() {

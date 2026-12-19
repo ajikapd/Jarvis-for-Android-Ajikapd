@@ -88,6 +88,10 @@ class BrightnessTool(private val context: Context) : Tool {
                 Settings.System.SCREEN_BRIGHTNESS,
                 target
             )
+            val actual = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+            if (actual != target) {
+                return ToolResult(call.requestId, definition.id, ToolResultStatus.FAILED, "Система не изменила яркость, сэр.")
+            }
 
             ToolResult(
                 requestId = call.requestId,

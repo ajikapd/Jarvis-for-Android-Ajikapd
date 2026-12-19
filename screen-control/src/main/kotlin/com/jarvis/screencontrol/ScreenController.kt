@@ -31,8 +31,21 @@ object ScreenController {
     @Volatile
     private var service: JarvisAccessibilityService? = null
 
+    @Volatile
+    var demonstrationListener: ((DemonstratedTap) -> Boolean)? = null
+        set(value) {
+            field = value
+            service?.updateDemonstrationPicker(value != null)
+        }
+
+    fun replayDemonstratedTap(tap: DemonstratedTap, cancelled: () -> Boolean): Boolean {
+        val svc = service ?: return false
+        return runCatching { DemonstratedTap.replay(tap, { svc.rootInActiveWindow }, cancelled) }.getOrDefault(false)
+    }
+
     fun bind(svc: JarvisAccessibilityService) {
         service = svc
+        svc.updateDemonstrationPicker(demonstrationListener != null)
     }
 
     fun unbind(svc: JarvisAccessibilityService) {
@@ -40,6 +53,17 @@ object ScreenController {
     }
 
     fun isAvailable(): Boolean = service != null
+
+    /**
+     * Открыть окно от имени службы спец. возможностей: Android разрешает службам, к которым
+     * привязана система, запускать окна из фона (обычному приложению в фоне это запрещено).
+     */
+    fun startActivity(intent: android.content.Intent): Boolean {
+        val svc = service ?: return false
+        return runCatching {
+            svc.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+    }
 
     fun requireService(): JarvisAccessibilityService =
         service ?: error("Accessibility service is not enabled")
@@ -529,6 +553,11 @@ object ScreenController {
     fun takeScreenshotBitmap(timeoutMs: Long = 4000L): Bitmap? {
         val svc = service ?: return null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return takeScreenshotOnAndroid11(svc, timeoutMs)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun takeScreenshotOnAndroid11(svc: AccessibilityService, timeoutMs: Long): Bitmap? {
         val latch = CountDownLatch(1)
         val result = AtomicReference<Bitmap?>(null)
         val main = Handler(Looper.getMainLooper())

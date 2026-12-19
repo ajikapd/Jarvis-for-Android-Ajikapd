@@ -11,7 +11,11 @@ data class UserRequest(
     val source: RequestSource = RequestSource.TEXT,
     val requestId: String = UUID.randomUUID().toString(),
     val timestampMillis: Long = System.currentTimeMillis(),
-    val language: String = "ru"
+    val language: String = "ru",
+    /** Только локальный UI передаёт структурированную операцию личной команды; не часть речи. */
+    val personalOperation: String? = null,
+    /** Неоднозначный ASR допускает уточнение, но не положительное обучение. */
+    val ambiguousAsr: Boolean = false,
 )
 
 enum class RequestSource {

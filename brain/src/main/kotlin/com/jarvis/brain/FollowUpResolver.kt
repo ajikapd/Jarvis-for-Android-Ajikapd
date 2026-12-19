@@ -151,6 +151,10 @@ object FollowUpResolver {
         if (last.toolId != "weather") return null
         // полный новый запрос («какая погода в Москве») — не патч
         if (t.contains("погод") || t.startsWith("какая ") || t.startsWith("какой ")) return null
+        // «какое сегодня число», «сколько сейчас времени» — свой вопрос, а не «а сегодня?» к погоде.
+        if (t.startsWith("какое ") || t.startsWith("какие ") || t.startsWith("сколько ") ||
+            NOT_WEATHER_WORDS.any { t.contains(it) }
+        ) return null
         val day = when {
             t.contains("послезавтра") -> 2
             t.contains("завтра") -> 1
@@ -431,6 +435,11 @@ object FollowUpResolver {
     }
 
     private fun newId(): String = UUID.randomUUID().toString()
+
+    /** После погоды эти вопросы — новые, а не «а сегодня?/а завтра?». */
+    private val NOT_WEATHER_WORDS = listOf(
+        "число", "дата", "дату", "день недели", "время", "времени", "который час", "курс", "новост", "праздник",
+    )
 
     private val BUT_PREFIX = Regex(
         """^(?:то\s*же\s*самое\s*[,:]?\s*)?(?:но|а\s+теперь|а\s+сейчас|теперь|только)\s+(.+)$""",

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="free-personal-v1.json" />
+    <exclude domain="file" path="free-personal-v1.tmp" />
+    <exclude domain="file" path="command-share/" />
+</full-backup-content>

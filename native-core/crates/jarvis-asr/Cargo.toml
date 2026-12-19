@@ -1,0 +1,16 @@
+[package]
+name = "jarvis-asr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Потоковое распознавание речи: zipformer2-transducer (k2/sherpa) на tract"
+
+[dependencies]
+log.workspace = true
+tract-onnx = "=0.23.9"
+anyhow = "1"
+jarvis-voiceid = { path = "../jarvis-voiceid" }
+
+[dev-dependencies]
+hound = "3.5"

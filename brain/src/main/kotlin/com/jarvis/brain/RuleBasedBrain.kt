@@ -287,6 +287,8 @@ class RuleBasedBrain(
     private fun volume(rawText: String, words: List<String>, request: UserRequest): BrainResult? {
         if (words.any { it.startsWith("яркост") || it == "экран" }) return null
         val text = rawText.lowercase()
+        // «выключи режим без звука» — это режим звонка (системная настройка), а не «выключи звук».
+        if (text.contains("режим без звука") || text.contains("беззвучн")) return null
         val dirUp = words.any { it in VOLUME_UP } || text.contains("громче") || text.contains("погромче")
         val dirDown = words.any { it in VOLUME_DOWN } || text.contains("тише") || text.contains("потише") ||
             text.contains("не так громко") || text.contains("слишком громко")
@@ -530,12 +532,51 @@ class RuleBasedBrain(
         val minute = numberEnds.lastOrNull()?.takeIf { it > hourEnd }?.let { RuNumbers.endingAt(words, it) } ?: 0
         val pm = words.any { it in ALARM_PM_WORDS }
         val hour = if (pm && hourRaw in 1..11) hourRaw + 12 else hourRaw
-        return skill(
-            IntentType.TIMER,
-            mapOf("action" to "alarm", "hour" to hour, "minute" to minute),
-            words.joinToString(" "),
-            0.94f,
-        )
+        val slots = buildMap<String, Any> {
+            put("action", "alarm")
+            put("hour", hour)
+            put("minute", minute)
+            repeatOf(words)?.let { (days, daily) ->
+                put("days", days)
+                put("daily", daily)
+            }
+        }
+        return skill(IntentType.TIMER, slots, words.joinToString(" "), 0.94f)
+    }
+
+    /** Повтор будильника: маска дней (Пн = бит 0) и «каждый день». */
+    private fun repeatOf(words: List<String>): Pair<Int, Boolean>? {
+        fun dayOf(x: String): Int = when {
+            x.startsWith("понедельник") -> 1
+            x.startsWith("вторник") -> 2
+            x.startsWith("сред") -> 3
+            x.startsWith("четверг") -> 4
+            x.startsWith("пятниц") -> 5
+            x.startsWith("суббот") -> 6
+            x.startsWith("воскресен") -> 7
+            else -> 0
+        }
+        var days = 0
+        var daily = false
+        for (i in words.indices) {
+            val x = words[i]
+            if (x.startsWith("ежеднев") || x.startsWith("каждоднев")) daily = true
+            if ((x == "каждый" || x == "каждое") && words.getOrNull(i + 1) == "день") daily = true
+            val next = words.getOrNull(i + 1)
+            if (x == "по" && next != null && (next.startsWith("будн") || next.startsWith("рабоч"))) days = days or 0b001_1111
+            if ((x == "по" || x == "в" || x == "во") && next != null && next.startsWith("выходн")) days = days or 0b110_0000
+            if (x == "по" || x == "каждый" || x == "каждую" || x == "каждое") {
+                var j = i + 1
+                while (j < words.size) {
+                    val d = dayOf(words[j])
+                    if (d == 0) break
+                    days = days or (1 shl (d - 1))
+                    j++
+                    if (words.getOrNull(j) == "и" || words.getOrNull(j) == "а" || words.getOrNull(j) == "по") j++ else break
+                }
+            }
+        }
+        return if (daily) 0b111_1111 to true else if (days == 0) null else days to false
     }
 
     /** «громкость на десять»: уровень без слова «процентов». */
@@ -805,6 +846,8 @@ class RuleBasedBrain(
         words.any { it in BT_WORDS || it.startsWith("блютуз") } || text.contains("блютус") -> "bluetooth"
         words.any { it in AIRPLANE_WORDS } || text.contains("режим полёта") || text.contains("режим полета") ||
             text.contains("режим самол") -> "airplane"
+        // «включи впн» раньше уходило в музыку и искало трек «впн».
+        words.any { it in VPN_WORDS } -> "vpn"
         else -> PHRASE_SETTINGS.entries.firstOrNull { (phrase, _) -> text.contains(phrase) }?.value
     }
 
@@ -1457,7 +1500,7 @@ class RuleBasedBrain(
         private const val HOUR_AND_HALF_MINUTES = 90
         private const val MINUTE_AND_HALF_SECONDS = 90
         private val PHRASE_SETTINGS = linkedMapOf(
-            "не беспокоить" to "dnd", "беззвучн" to "silent", "вибрац" to "vibrate",
+            "не беспокоить" to "dnd", "беззвучн" to "silent", "режим без звука" to "silent", "вибрац" to "vibrate",
             "автояркост" to "auto_brightness", "авто яркост" to "auto_brightness",
             "автоповорот" to "auto_rotate", "поверни экран" to "auto_rotate", "поворот экрана" to "auto_rotate",
             "тёмную тему" to "dark_mode", "темную тему" to "dark_mode", "тёмная тема" to "dark_mode",
@@ -1525,6 +1568,7 @@ class RuleBasedBrain(
         private val WIFI_WORDS = setOf("wifi", "wi-fi", "вайфай", "вай-фай")
         private val BT_WORDS = setOf("bluetooth", "блютус", "блютуз", "синезуб")
         private val AIRPLANE_WORDS = setOf("airplane", "авиарежим", "авиарежима")
+        private val VPN_WORDS = setOf("впн", "vpn", "впэн", "випиэн", "вэпээн", "впне", "впна")
         private val SCREENSHOT_WORDS = setOf("скриншот", "screenshot", "снимок")
         private val WEATHER_WORDS = setOf(
             "погода", "погоду", "погоде", "погодой", "температура", "температуру",

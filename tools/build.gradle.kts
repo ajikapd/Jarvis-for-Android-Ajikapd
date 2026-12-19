@@ -18,12 +18,15 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 dependencies {
     implementation(project(":core"))
     implementation(project(":screen-control"))
+    implementation(project(":permissions-onboarding"))
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.media)
     testImplementation(libs.junit)
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

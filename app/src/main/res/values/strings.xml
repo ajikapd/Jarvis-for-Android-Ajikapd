@@ -1,8 +1,8 @@
 <resources>
     <string name="app_name">Jarvis</string>
     <string name="voice_channel_name">Голос ассистента</string>
-    <string name="voice_notification_title">Jarvis слушает</string>
-    <string name="voice_notification_text">Скажите «джарвис, …» для команды</string>
+    <string name="voice_notification_title">Джарвис слушает</string>
+    <string name="voice_notification_text">Скажите «Джарвис, …» и команду</string>
     <!-- Экран «Память»: подтверждаемые действия удаления (Task 4) -->
     <string name="memory_clear_chat">Стереть историю чата</string>
     <string name="memory_clear_chat_desc">Удалить всю сохранённую историю диалога, включая избранное</string>
@@ -21,9 +21,9 @@
     <string name="cloud_groq_title">Groq</string>
     <string name="cloud_gemini_title">Google Gemini</string>
     <string name="cloud_gigachat_title">GigaChat (Сбер), без VPN</string>
-    <string name="cloud_safev_title">SafeV · NVIDIA Nemotron</string>
-    <string name="cloud_safev_model">nemotron-3-5-lightning · api.safev.ru</string>
-    <string name="cloud_safev_key_description">Поле ключа SafeV</string>
+    <string name="cloud_safev_title">LimuAI</string>
+    <string name="cloud_safev_model">limu-ai-1.0 · api.safev.ru</string>
+    <string name="cloud_safev_key_description">Поле ключа LimuAI</string>
     <string name="cloud_gigachat_free_tier_notice">Бесплатно для физлиц: вход через Сбер ID на developers.sber.ru → проект GigaChat API → «Настройки API» → «Получить ключ». Вставьте Authorization key.</string>
     <string name="cloud_gigachat_key_description">Поле ключа GigaChat</string>
     <string name="cloud_api_key_hint">API key</string>

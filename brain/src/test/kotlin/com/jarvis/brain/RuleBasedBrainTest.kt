@@ -323,6 +323,28 @@ class RuleBasedBrainTest {
     }
 
     @Test
+    fun `silent mode is ringer setting not mute`() {
+        val off = asSkill(call("выключи режим без звука"))
+        assertEquals(IntentType.SYSTEM_SETTING, off.intent.type)
+        assertEquals("silent", off.intent.slots["name"]?.value)
+        assertEquals("off", off.intent.slots["value"]?.value)
+        val on = asSkill(call("включи режим без звука"))
+        assertEquals("silent", on.intent.slots["name"]?.value)
+        assertEquals("on", on.intent.slots["value"]?.value)
+        // обычное «выключи звук» по-прежнему громкость
+        assertEquals(IntentType.VOLUME, asSkill(call("выключи звук")).intent.type)
+    }
+
+    @Test
+    fun `vpn is a setting not a track`() {
+        val c = asSkill(call("включи впн"))
+        assertEquals(IntentType.SYSTEM_SETTING, c.intent.type)
+        assertEquals("vpn", c.intent.slots["name"]?.value)
+        assertEquals("on", c.intent.slots["value"]?.value)
+        assertEquals("vpn", asSkill(call("выключи vpn")).intent.slots["name"]?.value)
+    }
+
+    @Test
     fun `brightness down`() {
         val c = asSkill(call("сделай экран темнее"))
         assertEquals(IntentType.BRIGHTNESS, c.intent.type)
@@ -514,6 +536,14 @@ class RuleBasedBrainTest {
         assertEquals(mapOf("action" to "alarm", "hour" to 7, "minute" to 0), slots("поставь будильник на семь утра"))
         assertEquals(mapOf("action" to "alarm", "hour" to 20, "minute" to 0), slots("будильник на восемь вечера"))
         assertEquals(mapOf("action" to "alarm", "hour" to 7, "minute" to 30), slots("будильник на семь тридцать"))
+        assertEquals(
+            mapOf("action" to "alarm", "hour" to 7, "minute" to 0, "days" to 0b001_1111, "daily" to false),
+            slots("будильник на семь утра по будням"),
+        )
+        assertEquals(
+            mapOf("action" to "alarm", "hour" to 6, "minute" to 30, "days" to 0b111_1111, "daily" to true),
+            slots("будильник каждый день в шесть тридцать"),
+        )
     }
 
     @Test

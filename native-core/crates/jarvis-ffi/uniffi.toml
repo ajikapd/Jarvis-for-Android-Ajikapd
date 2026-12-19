@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "com.jarvis.core.rust"
+cdylib_name = "jarvis_ffi"
+
+android_cleaner = true

@@ -13,6 +13,8 @@ class RoutedChatLlmEngine(
     private val preferCloud: () -> Boolean,
     private val complexity: () -> AIRequestComplexity = { AIRequestComplexity.SIMPLE },
     private val privacyLevel: () -> PrivacyLevel = { PrivacyLevel.NORMAL },
+    /** Облачный ключ сохранён (независимо от маршрута). */
+    private val cloudKeySaved: () -> Boolean = { false },
 ) : ChatLlmEngine {
 
     @Volatile var lastProviderId: String? = null
@@ -48,6 +50,22 @@ class RoutedChatLlmEngine(
         return sel.provider != null &&
             sel.provider.availability() != AIProviderAvailability.UNAVAILABLE
     }
+
+    /**
+     * Почему облако не ответило, хотя ключ, возможно, сохранён (перенесено из исправлений Pro):
+     * ROUTE_LOCAL — ключ есть, а выбран маршрут «Локально»; OFFLINE — нет интернета;
+     * CLOUD_UNAVAILABLE — облако не ответило; null — ключа нет, уместно «добавьте ключ».
+     */
+    fun notReadyCode(): String? = runCatching {
+        val keySaved = cloudKeySaved()
+        val cloud = preferCloud()
+        when {
+            cloud && !isOnline() -> "OFFLINE"
+            keySaved && !cloud -> "ROUTE_LOCAL"
+            cloud -> "CLOUD_UNAVAILABLE"
+            else -> null
+        }
+    }.getOrNull()
 
     override fun isLoaded(): Boolean = localProvider()?.isLoaded() == true || isReady()
 

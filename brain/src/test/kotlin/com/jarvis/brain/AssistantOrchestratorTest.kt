@@ -27,6 +27,35 @@ import org.junit.Test
 
 class AssistantOrchestratorTest {
 
+    @Test
+    fun `custom name and wake address reach the same live command and dialogue routes`() {
+        val seen = mutableListOf<String>()
+        val registry = ToolRegistry().apply { register(FakeFlashlightTool()) }
+        val engine = AssistantOrchestrator(
+            brainRouter = object : BrainRouter {
+                override fun route(request: UserRequest, history: List<String>, topSkills: List<BrainRouter.SkillInfo>): BrainResult {
+                    seen += request.text
+                    return TestRouter().route(request, history, topSkills)
+                }
+            },
+            skillRetriever = SkillRetriever(SkillManifestRegistry()),
+            toolRegistry = registry,
+            toolExecutor = DefaultToolExecutor(registry),
+            toolPolicy = RiskBasedPolicy(),
+            context = ConversationContext(),
+            longTermMemory = FakeMemory(),
+            dialogue = DialogueResponder(null, assistantName = { "Алиса" }),
+            fastSemantic = com.jarvis.core.runtime.semantic.SemanticInterpreter { null },
+            stripAddress = { com.jarvis.core.nlp.AssistantIdentity.stripAddress(it, "Алиса", "Пятница") },
+        )
+        val action = engine.process(UserRequest("Пятница, включи фонарик"))
+        assertEquals(ToolResultStatus.SUCCESS, action.toolResult?.status)
+        assertTrue(seen.toString(), seen.contains("включи фонарик"))
+        val reply = engine.process(UserRequest("Алиса, кто ты"))
+        assertTrue(reply.replyText, reply.replyText.contains("Алиса"))
+        assertTrue(seen.toString(), seen.contains("кто ты"))
+    }
+
     private class FakeFlashlightTool(private val risk: RiskLevel = RiskLevel.SAFE) : Tool {
         override val definition = ToolDefinition(
             id = "flashlight",
@@ -169,6 +198,44 @@ class AssistantOrchestratorTest {
             log += definition.id
             return ToolResult(call.requestId, definition.id, ToolResultStatus.SUCCESS, "Ок.")
         }
+    }
+
+    @Test
+    fun `ready routines and names run through tools before semantic cloud or native routing`() {
+        val done = mutableListOf<String>()
+        val aliases = mutableMapOf<String, com.jarvis.core.routines.ReadyRoutine>()
+        var selectedApp: com.jarvis.core.routines.ReadyApp? = null
+        val store = object : com.jarvis.core.routines.ReadyRoutineStore {
+            override fun app(mode: com.jarvis.core.routines.ReadyMode) = selectedApp
+            override fun setApp(mode: com.jarvis.core.routines.ReadyMode, app: com.jarvis.core.routines.ReadyApp): Boolean { selectedApp = app; return true }
+            override fun aliases() = aliases.toMap()
+            override fun saveAlias(name: String, routine: com.jarvis.core.routines.ReadyRoutine): Boolean { aliases[name] = routine; return true }
+            override fun removeAlias(name: String) = aliases.remove(name) != null
+        }
+        val registry = ToolRegistry().apply {
+            register(RecordingTool("timer", done))
+            register(RecordingTool("launcher", done))
+        }
+        val orch = AssistantOrchestrator(
+            brainRouter = object : BrainRouter {
+                override fun route(request: UserRequest, history: List<String>, topSkills: List<BrainRouter.SkillInfo>): BrainResult = error("Ready routine reached brain router")
+            },
+            skillRetriever = SkillRetriever(SkillManifestRegistry()), toolRegistry = registry,
+            toolExecutor = DefaultToolExecutor(registry), toolPolicy = RiskBasedPolicy(),
+            context = ConversationContext(), longTermMemory = FakeMemory(), dialogue = FakeDialogue(),
+            fastSemantic = com.jarvis.core.runtime.semantic.SemanticInterpreter { error("Ready routine reached semantic router") },
+            readyRoutines = ReadyRoutineController(store, resolveApp = { com.jarvis.core.routines.ReadyApp("notes.app", "Конспекты") },
+                available = { true }, home = { null }),
+        )
+        val question = orch.process(UserRequest("Джарвис, я собираюсь учиться. Давай на 40 минут"))
+        assertEquals(com.jarvis.core.common.model.AssistantResponseStatus.NEEDS_CLARIFICATION, question.status)
+        assertTrue(done.isEmpty())
+        assertEquals(com.jarvis.core.common.model.AssistantResponseStatus.PROCESSED, orch.process(UserRequest("Конспекты")).status)
+        assertEquals(listOf("timer", "launcher"), done)
+        assertTrue(orch.process(UserRequest("Назови это сессия")).replyText.contains("Запомнил"))
+        done.clear()
+        orch.process(UserRequest("Джарвис, сессия"))
+        assertEquals(listOf("timer", "launcher"), done)
     }
 
     @Test
@@ -423,6 +490,61 @@ class AssistantOrchestratorTest {
         assertEquals(com.jarvis.core.common.model.AssistantResponseStatus.PROCESSED, again.status)
         assertEquals("Фонарик включён.", again.replyText)
         assertEquals("flashlight", again.toolResult?.toolId)
+    }
+
+    @Test
+    fun `personal commands execute before semantic and stay out of cloud history`() {
+        val context = ConversationContext()
+        val registry = ToolRegistry().apply { register(FakeFlashlightTool()) }
+        var observed = 0
+        val brain = AssistantOrchestrator(
+            brainRouter = object : BrainRouter {
+                override fun route(request: UserRequest, history: List<String>, topSkills: List<BrainRouter.SkillInfo>): BrainResult = error("personal command reached router")
+            },
+            skillRetriever = SkillRetriever(SkillManifestRegistry()), toolRegistry = registry,
+            toolExecutor = DefaultToolExecutor(registry), toolPolicy = RiskBasedPolicy(),
+            context = context, longTermMemory = FakeMemory(), dialogue = FakeDialogue(),
+            fastSemantic = com.jarvis.core.runtime.semantic.SemanticInterpreter { error("personal command reached semantic interpreter") },
+            personalAccepts = { true },
+            personalCommands = { request, execute -> execute(ToolCall(requestId = request.requestId, toolId = "flashlight", arguments = mapOf("action" to "on"))) },
+            onToolCompleted = { _, _, _ -> observed++ },
+        )
+        val response = brain.process(UserRequest("мой личный навык"))
+        assertEquals(com.jarvis.core.common.model.AssistantResponseStatus.PROCESSED, response.status)
+        assertTrue(context.messages.isEmpty())
+        assertEquals(null, context.lastToolCall)
+        assertEquals(0, observed)
+        assertEquals("[личная команда]", brain.lastTrace?.inputPreview)
+    }
+
+    @Test
+    fun `normal successful tool reports its real result to learning once`() {
+        val registry = ToolRegistry().apply { register(FakeFlashlightTool()) }
+        val seen = mutableListOf<ToolResult>()
+        val brain = AssistantOrchestrator(
+            brainRouter = TestRouter(), skillRetriever = SkillRetriever(SkillManifestRegistry()),
+            toolRegistry = registry, toolExecutor = DefaultToolExecutor(registry), toolPolicy = RiskBasedPolicy(),
+            context = ConversationContext(), longTermMemory = FakeMemory(), dialogue = FakeDialogue(),
+            onToolCompleted = { _, _, result -> seen += result },
+        )
+        brain.process(UserRequest("включи фонарик"))
+        assertEquals(1, seen.size)
+        assertEquals(ToolResultStatus.SUCCESS, seen.single().status)
+        assertEquals(true, seen.single().data["on"])
+    }
+
+    @Test
+    fun `pending safety confirmation has priority over a learning yes`() {
+        val registry = ToolRegistry().apply { register(FakeFlashlightTool(RiskLevel.CONFIRM)) }
+        val brain = AssistantOrchestrator(
+            brainRouter = TestRouter(), skillRetriever = SkillRetriever(SkillManifestRegistry()),
+            toolRegistry = registry, toolExecutor = DefaultToolExecutor(registry), toolPolicy = RiskBasedPolicy(),
+            context = ConversationContext(), longTermMemory = FakeMemory(), dialogue = FakeDialogue(),
+            personalAccepts = { it.text == "да" },
+            personalCommands = { request, _ -> if (request.text == "да") error("learning stole a safety confirmation") else null },
+        )
+        assertEquals(com.jarvis.core.common.model.AssistantResponseStatus.NEEDS_CONFIRMATION, brain.process(UserRequest("включи фонарик")).status)
+        assertEquals(com.jarvis.core.common.model.AssistantResponseStatus.PROCESSED, brain.process(UserRequest("да")).status)
     }
 
     /** Фейковый диалог без Context. */

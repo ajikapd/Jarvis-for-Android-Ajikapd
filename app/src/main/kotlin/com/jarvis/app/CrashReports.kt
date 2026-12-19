@@ -29,30 +29,54 @@ object CrashReports {
     private const val PREF_PROMPTED = "crash_prompted_ts"
     private const val MAX_FILES = 10
     private const val TRACE_LIMIT = 40_000
+    private const val PREF_JAVA_CRASH = "crash_java_last"
     const val DEVELOPER_TELEGRAM = "ajikapd993"
+    /** Настоящий вылет или гибель процесса: о нём спрашиваем человека. */
+    private const val CRASH_PREFIX = "crash-"
+    /** Тихая запись для отчёта (раздел не сработал, зависание, шаг отключён). */
+    private const val NOTE_PREFIX = "note-"
 
     /** Прошлый процесс погиб от вылета или нехватки памяти (известно на Android 11+). */
     @Volatile var lastExitWasCrash: Boolean? = null
         private set
 
+    /** Причины гибели прошлых процессов (ApplicationExitInfo.REASON_*); null — Android ниже 11. */
+    @Volatile var lastExitReasons: Set<Int>? = null
+        private set
+
+    /**
+     * Прошлый процесс погиб от обычного (Kotlin/Java) вылета, пойманного здесь. Тогда нативный шаг,
+     * шедший в тот момент (например, загрузка локальной модели), не виноват и не отключается.
+     */
+    @Volatile var lastExitWasJavaCrash: Boolean = false
+        private set
+
     fun install(context: Context) {
         val app = context.applicationContext
+        val prefs = JarvisSettings.prefs(app)
+        lastExitWasJavaCrash = prefs.getBoolean(PREF_JAVA_CRASH, false)
+        if (lastExitWasJavaCrash) prefs.edit().remove(PREF_JAVA_CRASH).apply()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { prefs.edit().putBoolean(PREF_JAVA_CRASH, true).commit() }
             runCatching { save(app, "Вылет", "Поток: ${thread.name}\n${stack(error)}") }
             previous?.uncaughtException(thread, error)
         }
         runCatching { collectExitReasons(app) }.onFailure { Log.w(TAG, "exit reasons: ${it.message}") }
     }
 
-    /** Нерабочий раздел или шаг, который не уронил приложение, но должен попасть в отчёт. */
+    /**
+     * Нерабочий раздел или шаг, который не уронил приложение, но должен попасть в отчёт.
+     * Тихая запись: уходит в «Отправить отчёт», но окно «Произошла ошибка» не показывает —
+     * приложение ведь не падало (тестеры жаловались на окно отчёта «на ровном месте»).
+     */
     fun record(context: Context, what: String, error: Throwable) {
-        runCatching { save(context.applicationContext, "Ошибка: $what", stack(error)) }
+        runCatching { save(context.applicationContext, "Ошибка: $what", stack(error), prompt = false) }
     }
 
     /** Главный поток не отвечал: где он стоял. */
     fun recordStall(context: Context, ms: Long, mainStack: String) {
-        runCatching { save(context.applicationContext, "Зависание окна", "Главный поток не отвечал ${ms / 1000} с\n$mainStack") }
+        runCatching { save(context.applicationContext, "Зависание окна", "Главный поток не отвечал ${ms / 1000} с\n$mainStack", prompt = false) }
     }
 
     fun pending(context: Context): List<File> =
@@ -62,7 +86,7 @@ object CrashReports {
 
     /** Есть новый отчёт, о котором человека ещё не спрашивали. Спрашиваем один раз. */
     fun takePrompt(context: Context): Boolean {
-        val newest = pending(context).firstOrNull()?.lastModified() ?: return false
+        val newest = pending(context).firstOrNull { it.name.startsWith(CRASH_PREFIX) }?.lastModified() ?: return false
         val prefs = JarvisSettings.prefs(context)
         if (newest <= prefs.getLong(PREF_PROMPTED, 0L)) return false
         prefs.edit().putLong(PREF_PROMPTED, newest).apply()
@@ -112,6 +136,8 @@ object CrashReports {
         var newest = since
         val bad = exits.filter { it.timestamp > since && it.reason in BAD_EXITS }
         lastExitWasCrash = bad.isNotEmpty()
+        lastExitReasons = exits.filter { it.timestamp > since }.map { it.reason }.toSet()
+        lastExitReasons = exits.filter { it.timestamp > since }.map { it.reason }.toSet()
         bad.forEach { e ->
             newest = maxOf(newest, e.timestamp)
             val trace = runCatching {
@@ -154,11 +180,11 @@ object CrashReports {
         else -> "код $reason"
     }
 
-    private fun save(app: Context, title: String, body: String, at: Long = System.currentTimeMillis()) {
+    private fun save(app: Context, title: String, body: String, at: Long = System.currentTimeMillis(), prompt: Boolean = true) {
         val d = dir(app)
         d.listFiles { f -> f.name.endsWith(".txt") }?.sortedBy { it.lastModified() }
             ?.dropLast(MAX_FILES - 1)?.forEach { it.delete() }
-        File(d, "crash-$at.txt").writeText("# $title (${format(at)})\n$body\n")
+        File(d, (if (prompt) CRASH_PREFIX else NOTE_PREFIX) + "$at.txt").writeText("# $title (${format(at)})\n$body\n")
         Log.w(TAG, "report saved: $title")
     }
 

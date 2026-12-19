@@ -67,6 +67,10 @@ object FactExtractor {
         "have", "has", "had",
     )
 
+    private val listWriteRegex = Regex(
+        "^(?:запиши|добавь|внеси)\\s+(?:в\\s+(?:покупк|список|списк|дела|заметк|туду)|заметк|задач)",
+    )
+
     /** Слова, которые превращают «запомни …» в отказ. */
     private val secretWordRegex = Regex(
         "(?<![а-яёa-z0-9])(?:парол[а-яё]*|код[а-яё]*|пин[а-яё]*|cvv|cvc|" +
@@ -116,6 +120,8 @@ object FactExtractor {
         body = body.trim().trim(',', ':', ';', '.', '!', '?', '—', '–', '-', ' ')
 
         val lower = raw.lowercase()
+        // «запиши в покупки молоко», «запиши заметку …», «запиши в список дел …» — это списки и заметки, не факт о человеке.
+        if (listWriteRegex.containsMatchIn(lower)) return null
         val hasMarker = factMarkers.any { lower.contains(it) } || possessiveRegex.containsMatchIn(lower)
         val hasTemplate = templates.any { it.regex.matches(body) }
         // Вопрос — не факт: сохранять нечего, но и отказом это не считаем.

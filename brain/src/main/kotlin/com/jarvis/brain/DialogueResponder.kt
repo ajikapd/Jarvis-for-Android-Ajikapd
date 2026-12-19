@@ -13,6 +13,7 @@ open class DialogueResponder(
     private val context: Context?,
     private val persona: String = "CLASSIC",
     private val chatLlm: (() -> ChatLlmEngine?)? = null,
+    private val assistantName: () -> String = { "Джарвис" },
 ) {
 
     open fun respond(userText: String, history: List<String>, memories: String = ""): String =
@@ -82,6 +83,11 @@ open class DialogueResponder(
             return DialogueResult(text, DialogueResult.Kind.TEMPLATE, reason = "date")
         }
 
+        // Счёт без интернета и без модели: «двести тридцать умножить на семь».
+        com.jarvis.core.nlp.OfflineCalc.answer(t)?.let {
+            return DialogueResult(it, DialogueResult.Kind.TEMPLATE, reason = "calc")
+        }
+
         fun has(vararg words: String) = words.any { t.contains(it) }
         if (shortEnough(28)) {
             when {
@@ -130,12 +136,7 @@ open class DialogueResponder(
             (t == "кто ты" || t == "ты кто" || t.startsWith("кто ты ") || t.startsWith("ты кто ") ||
                 t == "что ты" || t.startsWith("что ты такое") || t == "как тебя зовут")
         ) {
-            val text = when (persona) {
-                "FRIENDLY" -> "Привет! Я Джарвис, твой голосовой помощник."
-                "MINIMAL" -> "Джарвис. Офлайн-ассистент."
-                "DEVELOPER" -> "Jarvis · локальный ASR/TTS · Brain."
-                else -> "Джарвис, сэр. Ваш личный ассистент."
-            }
+            val text = identity()
             return DialogueResult(text, DialogueResult.Kind.TEMPLATE, reason = "identity")
         }
         // «что ты умеешь» — short template OK; long conversational about capabilities → LLM
@@ -198,7 +199,8 @@ open class DialogueResponder(
             runCatching { Log.w(TAG, "llm empty after ${ms}ms — fallback") }
         }
 
-        val fallback = templateFallback(t, prevUser, memories, lastAssistant)
+        val cloudIssue = (engine as? com.jarvis.brain.aiprovider.RoutedChatLlmEngine)?.notReadyCode()
+        val fallback = templateFallback(t, prevUser, memories, lastAssistant, cloudIssue)
         return DialogueResult(
             fallback,
             DialogueResult.Kind.FALLBACK_TEMPLATE,
@@ -222,21 +224,27 @@ open class DialogueResponder(
         prevUser: String,
         memories: String,
         lastAssistant: String,
+        cloudIssue: String? = null,
     ): String {
         fun has(vararg words: String) = words.any { t.contains(it) }
         if (t in setOf("это", "туда", "туда же", "сюда", "так же", "также") && prevUser.isNotBlank()) {
             return "Вы имеете в виду «$prevUser», сэр? Уточните командой целиком."
         }
-        if (has("ты кто", "кто ты", "что ты")) {
-            return when (persona) {
-                "FRIENDLY" -> "Привет! Я Джарвис, твой голосовой помощник."
-                "MINIMAL" -> "Джарвис. Офлайн-ассистент."
-                "DEVELOPER" -> "Jarvis · локальный ASR/TTS · Brain."
-                else -> "Джарвис, сэр. Ваш личный ассистент."
-            }
+        // «Что ты про меня знаешь», «что ты умеешь» — не про то, кто такой Джарвис.
+        if (has("ты кто", "кто ты", "что ты такое") || t == "что ты") {
+            return identity()
         }
         if (has("что ты помнишь", "что помнишь", "моя память") && memories.isNotBlank()) {
             return "Из памяти: ${memories.take(280)}"
+        }
+        if (has("что ты помнишь", "что помнишь", "что ты про меня знаешь", "что ты обо мне знаешь", "что знаешь обо мне", "что ты знаешь обо мне") && memories.isBlank()) {
+            return "Пока ничего о вас не знаю, сэр. Скажите, например: «запомни, что я пью кофе без сахара»."
+        }
+        if (has("что ты про меня знаешь", "что ты обо мне знаешь", "что знаешь обо мне", "что ты знаешь обо мне") && memories.isNotBlank()) {
+            return "Из памяти: ${memories.take(280)}"
+        }
+        if (has("как меня зовут", "мое имя", "моё имя") && memories.isBlank()) {
+            return "Вы ещё не говорили, как вас зовут, сэр. Скажите: «запомни, меня зовут …»."
         }
         if (has("как меня зовут", "мое имя", "моё имя") && memories.isNotBlank()) {
             val nameHint = Regex("""(?i)(?:зовут|имя)[:\s]+([^\n,;.]+)""")
@@ -245,13 +253,30 @@ open class DialogueResponder(
             return "В памяти есть: ${memories.take(200)}"
         }
         if (has("что ты умеешь", "что умеешь")) {
-            return "Управляю телефоном голосом. Чтобы ещё и разговаривать, добавьте бесплатный ключ Groq: «Ещё → ИИ и модели»."
+            return "Управляю телефоном голосом: фонарик, громкость и яркость, будильники, таймеры и напоминания, " +
+                "музыка, погода, звонки и SMS, открываю приложения. Чтобы ещё и разговаривать на любые темы, " +
+                "добавьте бесплатный ключ Groq или скачайте «Qwen3 0.6B» в «Ещё → ИИ и модели»."
         }
         if (t in setOf("да", "нет", "ага", "угу", "давай") && lastAssistant.contains("?")) {
             return "Хорошо, сэр. Что сделать дальше?"
         }
-        return "Чтобы я отвечал на любые вопросы, добавьте бесплатный ключ Groq в «Ещё → ИИ и модели», " +
-            "или скачайте там же «Qwen3 0.6B» для работы без интернета. Команды вроде «включи фонарик» работают и так."
+        // Ключ есть, но облако не ответило — настоящая причина, а не «добавьте ключ» (жалоба «ключ сохранён, а просит ключ»).
+        when (cloudIssue) {
+            "ROUTE_LOCAL" -> return "Сэр, ключ сохранён, но в «Ещё → ИИ и модели» выбран маршрут «Локально». Выберите «Гибрид» или «Облако»."
+            "OFFLINE" -> return "Сэр, нет интернета, а на такие вопросы отвечает облако. Команды телефона работают и без сети."
+            "CLOUD_UNAVAILABLE" -> return "Сэр, облако ИИ сейчас не ответило. Повторите через минуту; если не поможет — проверьте ключ в «Ещё → ИИ и модели»."
+        }
+        return "Не понял, сэр. Чтобы я отвечал на любые вопросы, добавьте бесплатный ключ Groq или скачайте «Qwen3 0.6B»: «Ещё → ИИ и модели»."
+    }
+
+    private fun identity(): String {
+        val name = com.jarvis.core.nlp.AssistantIdentity.displayName(assistantName())
+        return when (persona) {
+            "FRIENDLY" -> "Привет! Я $name, твой голосовой помощник."
+            "MINIMAL" -> "$name. Офлайн-ассистент."
+            "DEVELOPER" -> "${if (name == "Джарвис") "Jarvis" else name} · локальный ASR/TTS · Brain."
+            else -> "$name, сэр. Ваш личный ассистент."
+        }
     }
 
     private fun resolveWithContext(

@@ -16,6 +16,7 @@ import com.jarvis.core.routines.EventRoutines
 class CustomRoutineTool(
     private val routines: CustomRoutines,
     private val events: EventRoutines,
+    private val reservedName: (String) -> Boolean = { false },
     /** Добавить синоним приложения; вернёт название найденного приложения или null. */
     private val addAlias: (alias: String, app: String) -> String? = { _, _ -> null },
 ) : Tool {
@@ -29,6 +30,9 @@ class CustomRoutineTool(
         val request = CustomRoutineParser.parse(call.arguments["phrase"]?.toString().orEmpty())
         val reply = when (request) {
             is CustomRoutineParser.Request.Define -> {
+                if (reservedName(com.jarvis.core.routines.CommandBuilder.key(request.name))) {
+                    return ToolResult(call.requestId, definition.id, ToolResultStatus.AMBIGUOUS, "Это название уже занято готовым сценарием. Выберите другое.")
+                }
                 routines.put(request.name, request.steps)
                 if (request.steps.size == 1 && request.steps.first().startsWith("сделай сам: ")) "Запомнил команду «${request.name}», сэр. Её выполнит агент."
                 else "Запомнил команду «${request.name}», сэр. Шагов: ${request.steps.size}."

@@ -77,7 +77,11 @@ class JarvisActivity : AppCompatActivity() {
     private var askingYesNo = false
 
     private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) askNotificationsThenStart()
+        if (granted) {
+            askNotificationsThenStart()
+        } else if (com.jarvis.onboarding.PermissionsHelper.openSettingsIfBlocked(this, Manifest.permission.RECORD_AUDIO)) {
+            android.widget.Toast.makeText(this, "Разрешите микрофон: «Разрешения → Микрофон»", android.widget.Toast.LENGTH_LONG).show()
+        }
     }
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         VoiceController.start(this)
@@ -184,6 +188,7 @@ class JarvisActivity : AppCompatActivity() {
         } else if (intent.getBooleanExtra("open_live", false)) {
             openLive()
         }
+        if (intent.getBooleanExtra("open_routines", false)) show(ROUTINES)
         intent.getStringExtra(UiMode.EXTRA_OPEN_SECTION)?.let { title ->
             Sections.ALL.firstOrNull { it.title == title }?.let(::openSection)
         }
@@ -206,6 +211,7 @@ class JarvisActivity : AppCompatActivity() {
         super.onResume()
         VoiceController.hideOverlay()
         OverlayOrbService.hide(this)
+        screens[current]?.refreshMeta()
         screens[current]?.onShow()
         // Вернулись из орба или разговор завершён в нём: экран Live следует за настоящим состоянием.
         if (VoiceController.liveTalk) openLive()
@@ -375,6 +381,7 @@ class JarvisActivity : AppCompatActivity() {
         try {
             val screen = screens.getOrPut(id) { createScreen(id) }
             content.addView(screen.view, FrameLayout.LayoutParams(-1, -1))
+            screen.refreshMeta()
             screen.onShow()
         } catch (e: Exception) {
             // Экран не собрался на этом устройстве: вместо вылета сообщение и отчёт.
@@ -423,6 +430,7 @@ class JarvisActivity : AppCompatActivity() {
         live = screen
         liveHost.addView(screen.view, FrameLayout.LayoutParams(-1, -1))
         systemBars(screen.stageColor, light = false)
+        screen.refreshMeta()
         screen.onShow()
         screen.onState(assistantState)
     }
@@ -543,18 +551,29 @@ class JarvisActivity : AppCompatActivity() {
             is AssistantEvent.ToolExecuted -> {
                 val pending = event.result.status == ToolResultStatus.NEEDS_CONFIRMATION
                 ActivityFeed.push(
-                    event.result.toolId,
+                    ActivityFeed.toolTitle(event.result.toolId),
                     event.result.message.orEmpty(),
                     if (pending) ActivityFeed.Item.Kind.CONFIRM else ActivityFeed.Item.Kind.TOOL,
                     pendingConfirm = pending,
+                    failed = event.result.status != ToolResultStatus.SUCCESS && !pending,
                 )
                 if (pending) showConfirm(event.result.message ?: "Подтвердите действие, сэр.")
+            }
+            is AssistantEvent.ReadyRoutineUpdated -> Unit
+            is AssistantEvent.PersonalCommandsChanged -> Unit
+            is AssistantEvent.FollowUpWindow -> {
+                if (event.untilElapsed > android.os.SystemClock.elapsedRealtime()) {
+                    listeningBadge.text = "БЕЗ «ДЖАРВИС» · ${event.hint}"
+                    listeningBadge.visibility = View.VISIBLE
+                    listeningBadge.postDelayed({ if (com.jarvis.app.FreeCommands.windowUntil <= android.os.SystemClock.elapsedRealtime()) listeningBadge.visibility = View.GONE }, event.untilElapsed - android.os.SystemClock.elapsedRealtime())
+                } else listeningBadge.visibility = View.GONE
             }
             AssistantEvent.WakeDetected -> ActivityFeed.push("Активация", "Услышал обращение", ActivityFeed.Item.Kind.SYSTEM)
             else -> return
         }
         screens[HOME]?.onData()
         screens[CHAT]?.onData()
+        if (current == ROUTINES && event !is AssistantEvent.TranscriptUpdated) screens[ROUTINES]?.onData()
         live?.onData()
     }
 
@@ -677,7 +696,7 @@ abstract class Screen(protected val host: JarvisActivity) {
     private fun premiumHeader(title: String, withBack: Boolean): View {
         val row = host.rowLayout(10).apply { setPadding(host.dp(20), host.dp(16), host.dp(16), host.dp(12)) }
         val text = host.column(5)
-        text.addView(host.monoLabel(meta(), 10f, skin.metal).apply { letterSpacing = .1f })
+        text.addView(host.monoLabel(meta(), 10f, skin.metal).apply { letterSpacing = .1f; metaLabel = this })
         text.addView(host.label(title, 27f, skin.text, Fonts.display(host, 600)).apply { letterSpacing = -.015f })
         row.addView(text, lp(0, -2, 1f))
         if (withBack) row.addView(FrameLayout(host).apply {
@@ -689,6 +708,13 @@ abstract class Screen(protected val host: JarvisActivity) {
         return row
     }
 
+    /** Подпись над заголовком: обновляется при каждом открытии экрана (время, число реплик). */
+    private var metaLabel: TextView? = null
+
+    fun refreshMeta() {
+        metaLabel?.text = meta()
+    }
+
     /** Строка над заголовком премиум-шапки. */
     protected open fun meta(): String = "JARVIS · " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
 
@@ -696,8 +722,8 @@ abstract class Screen(protected val host: JarvisActivity) {
         isFillViewport = true
         isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
-        clipToPadding = false
-        setPadding(host.dp(14), 0, host.dp(14), host.dp(40))
+        clipToPadding = true
+        setPadding(host.dp(14), host.dp(6), host.dp(14), host.dp(40))
         addView(body, ViewGroup.LayoutParams(-1, -2))
     }
 

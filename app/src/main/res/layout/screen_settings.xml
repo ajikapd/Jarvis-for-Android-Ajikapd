@@ -123,7 +123,20 @@
             android:id="@+id/btnMyCommands"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="> МОИ КОМАНДЫ"
+            android:text="> ЦЕПОЧКИ И СЦЕНАРИИ"
+            android:textColor="@color/jarvis_cyan"
+            android:textSize="12sp"
+            android:fontFamily="monospace"
+            android:background="@drawable/bg_hud_panel"
+            android:padding="12dp"
+            android:gravity="center"
+            android:layout_marginBottom="8dp" />
+
+        <TextView
+            android:id="@+id/btnLearning"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="> ЧЕМУ Я НАУЧИЛСЯ"
             android:textColor="@color/jarvis_cyan"
             android:textSize="12sp"
             android:fontFamily="monospace"
@@ -1573,6 +1586,16 @@
             layout="@layout/screen_models_panel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAboutUpdates"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:layout_marginTop="16dp"
+            android:text="@string/updates_about"
+            android:textAllCaps="false" />
 
     </LinearLayout>
 </ScrollView>

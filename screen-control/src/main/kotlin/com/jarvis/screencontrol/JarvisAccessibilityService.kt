@@ -39,7 +39,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         val info = AccessibilityServiceInfo().apply {
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED or
-                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -55,16 +55,21 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         serviceInfo = info
-        ScreenController.bind(this)
-        val winCount = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            windows?.size ?: -1
-        } else {
-            -1
+        // Системный кеш узлов обновляет их на главном потоке прямо при доставке события и ждёт ответа
+        // чужого окна — отсюда «окно не отвечает» в отчётах (AccessibilityCache.refreshNode).
+        // Дерево мы и так читаем заново в своём потоке, кеш нам не нужен.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { setCacheEnabled(false) }
         }
-        val active = rootInActiveWindow?.packageName?.toString()
-        Log.i(TAG, "Accessibility service connected windows=$winCount active=$active")
-        if (!active.isNullOrBlank()) {
-            publishAppForeground(active, "A11y connected")
+        ScreenController.bind(this)
+        // Дерево окна — обращение к чужому процессу: не на главном потоке.
+        workerHandler.post {
+            runCatching {
+                val winCount = windows?.size ?: -1
+                val active = rootInActiveWindow?.packageName?.toString()
+                Log.i(TAG, "Accessibility service connected windows=$winCount active=$active")
+                if (!active.isNullOrBlank()) publishAppForeground(active, "A11y connected")
+            }
         }
     }
 
@@ -82,6 +87,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> recordDemonstratedTap(event)
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> onWindowStateChanged(event)
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 // Событие переиспользуется системой после возврата — берём из него строку сразу.
@@ -103,6 +109,49 @@ class JarvisAccessibilityService : AccessibilityService() {
                         runCatching { onWindowContentChanged(pkg) }
                     }
                 }
+            }
+        }
+    }
+
+    private val demonstrationPicker by lazy { DemonstrationPicker(this, ::selectDemonstratedButton) }
+
+    internal fun updateDemonstrationPicker(recording: Boolean) = demonstrationPicker.update(recording)
+
+    @Suppress("DEPRECATION")
+    private fun selectDemonstratedButton(x: Int, y: Int) {
+        val listener = ScreenController.demonstrationListener ?: return
+        workerHandler.post {
+            val accepted = runCatching {
+                val window = windows.orEmpty().filter {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                }.maxByOrNull { it.layer }
+                val root = window?.root ?: return@runCatching false
+                try {
+                    val pkg = root.packageName?.toString()
+                    pkg != null && pkg != packageName && pkg !in IGNORED_PACKAGES &&
+                        ScreenController.demonstrationListener === listener &&
+                        DemonstrationPicker.find(root, x, y)?.let(listener) == true
+                } finally {
+                    root.recycle()
+                }
+            }.getOrDefault(false)
+            demonstrationPicker.reportSelection(accepted)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun recordDemonstratedTap(event: AccessibilityEvent) {
+        val listener = ScreenController.demonstrationListener ?: return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName || pkg in IGNORED_PACKAGES) return
+        val snapshot = AccessibilityEvent.obtain(event)
+        workerHandler.post {
+            try {
+                if (ScreenController.demonstrationListener === listener) {
+                    runCatching { DemonstratedTap.from(snapshot)?.let(listener) }
+                }
+            } finally {
+                snapshot.recycle()
             }
         }
     }
@@ -272,6 +321,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        updateDemonstrationPicker(false)
         ScreenController.unbind(this)
         Log.i(TAG, "Accessibility service unbound")
         return super.onUnbind(intent)

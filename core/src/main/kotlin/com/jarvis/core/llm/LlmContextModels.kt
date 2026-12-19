@@ -43,6 +43,7 @@ data class ContextBuildInput(
     /** If set, cloud prompts must not include PRIVATE/SECRET memory. */
     val cloudMemoryAllowed: Boolean = true,
     val referenceHint: String? = null,
+    val assistantName: String = "Джарвис",
 )
 
 data class ContextBuildDiagnostics(

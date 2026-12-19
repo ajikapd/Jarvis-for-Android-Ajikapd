@@ -16,6 +16,7 @@ object MainThreadWatchdog {
     private const val TAG = "Jarvis.Watchdog"
     private const val TICK_MS = 1_000L
     private const val STALL_MS = 5_000L
+    private const val FROZEN_SLACK_MS = 2_000L
 
     @Volatile private var lastPong = SystemClock.uptimeMillis()
     @Volatile private var started = false
@@ -30,11 +31,25 @@ object MainThreadWatchdog {
         Thread({
             while (true) {
                 main.post(pong)
+                val before = SystemClock.uptimeMillis()
                 try { Thread.sleep(TICK_MS) } catch (_: InterruptedException) { return@Thread }
+                // Сторож сам проспал дольше положенного — процесс замораживали (ночью, энергосбережение
+                // MIUI/HyperOS). Это не зависание окна.
+                if (SystemClock.uptimeMillis() - before > TICK_MS + FROZEN_SLACK_MS) {
+                    lastPong = SystemClock.uptimeMillis()
+                    continue
+                }
                 val stalled = SystemClock.uptimeMillis() - lastPong
                 if (stalled >= STALL_MS && !reported) {
+                    val frames = Looper.getMainLooper().thread.stackTrace
+                    // Главный поток ждёт сообщений (nativePollOnce) — он свободен: задержку дал не он,
+                    // а заморозка процесса системой в фоне или сон телефона. Это не зависание.
+                    if (frames.firstOrNull()?.methodName == "nativePollOnce") {
+                        lastPong = SystemClock.uptimeMillis()
+                        continue
+                    }
                     reported = true
-                    val stack = Looper.getMainLooper().thread.stackTrace.joinToString("\n") { "  at $it" }
+                    val stack = frames.joinToString("\n") { "  at $it" }
                     Log.w(TAG, "main thread stalled ${stalled}ms\n$stack")
                     CrashReports.recordStall(app, stalled, stack)
                 }

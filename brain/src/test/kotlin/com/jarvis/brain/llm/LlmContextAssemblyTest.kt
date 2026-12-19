@@ -8,6 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LlmContextAssemblyTest {
+    @Test
+    fun chosenAssistantNameSurvivesDisabledMemoryWithoutReadingFacts() {
+        val input = LlmContextAssembly(
+            longTermMemory = Facts("пользователя зовут Никита" to "fact"),
+            assistantName = { "Пятница" },
+        ).gatherInput("что ты про меня знаешь", emptyList(), "CLASSIC", includeMemory = false)
+        val context = UnifiedContextBuilder().build(input)
+        assertTrue(context.systemPrompt.startsWith("Ты Пятница —"))
+        assertTrue(context.legacyMemoriesSnippet.isEmpty())
+        assertFalse(context.systemPrompt.contains("Никита"))
+    }
     private class Facts(vararg items: Pair<String, String>) : LongTermMemoryInterface {
         private val facts = items.mapIndexed { i, (text, category) ->
             LongTermMemory.MemoryFact(i.toLong(), text, category, 0L, "user")

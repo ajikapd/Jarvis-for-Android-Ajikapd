@@ -70,7 +70,7 @@ class JarvisSpeaker(context: Context) {
         Thread(r, "jarvis-play").apply { priority = Thread.MAX_PRIORITY }
     }
     private val readAhead = java.util.concurrent.Semaphore(READ_AHEAD_CHUNKS)
-    private val scope = CoroutineScope(SupervisorJob() + ttsDispatcher)
+    private val scope = CoroutineScope(SupervisorJob() + ttsDispatcher + SafeCoroutines.handler("speaker"))
     private var tts: JarvisTts? = null
     private var hybrid: HybridTtsBridge? = null
     private var speakJob: Job? = null
@@ -97,7 +97,7 @@ class JarvisSpeaker(context: Context) {
     }
 
     init {
-        val config = voiceConfigs(context).firstNotNullOfOrNull { candidate ->
+        val config = (if (VoiceCatalog.selectedCoreVoice(appCtx) != null) emptyList() else voiceConfigs(context)).firstNotNullOfOrNull { candidate ->
             runCatching { tts = JarvisTts(candidate) }
                 .onFailure { Log.e(TAG, "TTS init failed: ${candidate.modelDir.name}: ${it.message}") }
                 .map { candidate }
@@ -114,14 +114,24 @@ class JarvisSpeaker(context: Context) {
                     Log.d(TAG, "TTS warm-up done")
                 }.onFailure { Log.w(TAG, "TTS warm-up failed: ${it.message}") }
             }
-        } else {
+        } else if (VoiceCatalog.selectedCoreVoice(appCtx) == null) {
             Log.w(TAG, "TTS: нет ни одного локального голоса")
         }
     }
 
     /** Сменить голос без перезапуска: новый загружается в потоке синтеза, старый освобождается. */
     fun reloadVoice(onReady: (() -> Unit)? = null) {
+        stopSpeaking()
         scope.launch {
+            if (VoiceCatalog.selectedCoreVoice(appCtx) != null) {
+                FreeCore.get(appCtx)
+                val old = tts
+                tts = null
+                hybrid = HybridTtsBridge(appCtx, VoiceCatalog.selectedId(appCtx)) { tts }
+                runCatching { old?.release() }
+                onReady?.invoke()
+                return@launch
+            }
             val config = voiceConfigs(appCtx).firstNotNullOfOrNull { candidate ->
                 runCatching { JarvisTts(candidate) }
                     .onFailure { Log.e(TAG, "TTS reload failed: ${candidate.modelDir.name}: ${it.message}") }
@@ -129,6 +139,7 @@ class JarvisSpeaker(context: Context) {
             } ?: return@launch
             val old = tts
             tts = config.second
+            hybrid = HybridTtsBridge(appCtx, config.first.modelDir.name) { tts }
             runCatching { old?.release() }
             Log.i(TAG, "voice switched to ${config.first.modelDir.name}")
             onReady?.invoke()
@@ -141,7 +152,20 @@ class JarvisSpeaker(context: Context) {
         if (!chime || !JarvisSettings.wakeChime(appCtx)) return
         // Чим асинхронно и без mic-gate / setPlayEnd — иначе ~0.4–0.6 с глухоты
         // поверх команды «джарвис, …» (частая жалоба тестеров).
-        chimeExecutor.execute { runCatching { chimePlayer.playChime() } }
+        // Sonification-канал: не зависит от MediaDuck / followMedia.
+        chimeExecutor.execute {
+            runCatching { chimePlayer.playChime() }
+                .onFailure { Log.w(TAG, "wake chime: ${it.message}") }
+        }
+    }
+
+    /** Слово услышано, но голос не прошёл «только мой» — всё равно даём короткий пик. */
+    fun onWakeRejectedHeard() {
+        if (!JarvisSettings.wakeChime(appCtx)) return
+        chimeExecutor.execute {
+            runCatching { chimePlayer.playRejectChime() }
+                .onFailure { Log.w(TAG, "reject chime: ${it.message}") }
+        }
     }
 
     /** В голосе «из фильма» на «Джарвис» отвечают только записи из фильма. */
@@ -344,7 +368,7 @@ class JarvisSpeaker(context: Context) {
         com.jarvis.core.nlp.Translator.speechLocale(raw)?.let { locale ->
             foreignPcm(raw, locale, gen)?.let { return it }
         }
-        saysOwnName = raw.contains("джарвис", ignoreCase = true)
+        saysOwnName = raw.contains(JarvisSettings.wakeWord(appCtx), ignoreCase = true)
         val text = SpeechTextNormalizer.forSpeech(raw)
         if (text.isBlank()) return FloatArray(0) to 22_050
         val bridge = hybrid
@@ -355,7 +379,9 @@ class JarvisSpeaker(context: Context) {
                 queueDepth = queueDepth,
             )
             lastTtsTelemetry = bridge.lastTelemetry
-            return JarvisVoiceFx.process(result.samples, result.sampleRateHz) to result.sampleRateHz
+            val pcm = if (VoiceCatalog.selectedCoreVoice(appCtx) != null) result.samples
+                else JarvisVoiceFx.process(result.samples, result.sampleRateHz)
+            return pcm to result.sampleRateHz
         }
         val engine = tts ?: return FloatArray(0) to 22_050
         if (gen != speakGeneration) return FloatArray(0) to engine.sampleRate
@@ -447,6 +473,7 @@ class JarvisSpeaker(context: Context) {
 
     private fun stopSpeaking() {
         speakGeneration++
+        FreeCore.stopSpeech()
         streamFirstAudioSent = false
         lastTtsTelemetry?.ttsCancelled = true
         synchronized(utteranceQueue) {
@@ -520,13 +547,14 @@ class JarvisSpeaker(context: Context) {
                 } else {
                     val sentences = splitSentences(cleaned)
                     Log.d(TAG, "speak continuous sentences=${sentences.size} chars=${cleaned.length}")
-                    var rate = 22_050
+                    val first = synthPcm(sentences.first(), gen, 0)
+                    val rate = first.second
                     val blocks = sequence {
-                        for (s in sentences) {
+                        if (first.first.isNotEmpty() && gen == speakGeneration) yield(first.first)
+                        for (s in sentences.drop(1)) {
                             if (gen != speakGeneration) break
                             val (pcm, r) = synthPcm(s, gen, 0)
-                            rate = r
-                            if (pcm.isNotEmpty()) yield(pcm)
+                            if (pcm.isNotEmpty()) yield(resample(pcm, r, rate))
                         }
                     }
                     player.playContinuous(

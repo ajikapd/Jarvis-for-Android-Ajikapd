@@ -100,7 +100,7 @@ class WeatherTool(private val context: Context) : Tool {
                     )
                 } else {
                     "${place.name}, $label: $desc."
-                }
+                }.let { if (call.arguments["umbrella"] == true) umbrellaLine(code) + " " + it else it }.let(::noMinusZero)
                 return ToolResult(
                     call.requestId, definition.id, ToolResultStatus.SUCCESS, reply,
                     mapOf("city" to place.name, "day" to dayIdx, "code" to code),
@@ -122,7 +122,13 @@ class WeatherTool(private val context: Context) : Tool {
                 Locale.US,
                 "%s, сейчас %.0f°, ощущается как %.0f°. %s. Ветер %.0f м/с.%s%s",
                 place.name, temp, feels, desc, wind, humPart, dayPart,
-            )
+            ).let { text ->
+                // «Нужен ли зонт» — сначала ответ на вопрос: по погоде сейчас и на остаток дня.
+                if (call.arguments["umbrella"] == true) {
+                    val dayCode = daily?.optJSONArray("weather_code")?.optInt(0) ?: code
+                    umbrellaLine(maxOf(code, dayCode)) + " " + text
+                } else text
+            }.let(::noMinusZero)
             ToolResult(
                 call.requestId, definition.id, ToolResultStatus.SUCCESS, reply,
                 mapOf("city" to place.name, "temp" to temp, "code" to code),
@@ -217,7 +223,17 @@ internal fun weekSummary(place: String, lows: List<Double>, highs: List<Double>,
             }
         }
     val rain = if (wet.isEmpty()) "Без осадков" else "Осадки ${wet.joinToString(", ")}"
-    return String.format(Locale.US, "%s на неделю: от %.0f° до %.0f°. %s, сэр.", place, lows.min(), highs.max(), rain)
+    return noMinusZero(String.format(Locale.US, "%s на неделю: от %.0f° до %.0f°. %s, сэр.", place, lows.min(), highs.max(), rain))
 }
 
+/** %.0f округляет -0,3 в «-0°» — Джарвис так и говорил «от минус ноля». */
+internal fun noMinusZero(text: String): String = text.replace(Regex("""(?<![\d.])-0(°| м/с)"""), "0$1")
+
 private const val FIRST_PRECIPITATION_CODE = 51
+
+/** Ответ на «нужен ли зонт» по коду погоды WMO: дождь и гроза — да, снег — не обязательно. */
+internal fun umbrellaLine(code: Int): String = when (code) {
+    in 51..67, in 80..82, in 95..99 -> "Зонт пригодится, сэр."
+    in 71..77, 85, 86 -> "Будет снег, зонт не обязателен, сэр."
+    else -> "Зонт не понадобится, сэр."
+}

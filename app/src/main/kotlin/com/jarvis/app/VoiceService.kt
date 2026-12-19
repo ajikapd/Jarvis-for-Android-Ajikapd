@@ -48,7 +48,7 @@ class VoiceService : Service() {
             priority = Thread.NORM_PRIORITY + 2
         }
     }
-    private val coreScope = CoroutineScope(SupervisorJob() + brainExecutor.asCoroutineDispatcher())
+    private val coreScope = CoroutineScope(SupervisorJob() + brainExecutor.asCoroutineDispatcher() + SafeCoroutines.handler("brain"))
     private var coreRegistered = false
     private var engine: VoiceEngine? = null
     private val generationGate = InteractionGenerationGate()
@@ -76,6 +76,7 @@ class VoiceService : Service() {
 
     private val coreListener = object : VoiceController.Listener {
         override fun onWake() {
+            FreeCommands.cancelExecution()
             generationGate.cancelCurrent()
             BrainGraph.build(this@VoiceService).cancelActiveChatStream()
             VoiceController.stopSpeaking()
@@ -86,6 +87,7 @@ class VoiceService : Service() {
         }
 
         override fun onRequest(request: UserRequest) {
+            FreeCommands.cancelExecution()
             if (request.text.isBlank()) return
             if (AppAgentRunner.consume(request.text)) return
             val gen = generationGate.begin()
@@ -222,7 +224,8 @@ class VoiceService : Service() {
                 ackJob?.cancel()
                 VoiceController.stopSpeaking()
                 val brainMs = SystemClock.elapsedRealtime() - t0
-                speakFull(response.replyText, gen, t0, brainMs, orch, response)
+                val suggestion = if (response.status == AssistantResponseStatus.PROCESSED) FreeCommands.suggestionForSpeech() else ""
+                speakFull(listOf(response.replyText, suggestion).filter { it.isNotBlank() }.joinToString(" "), gen, t0, brainMs, orch, response)
             }
         }
     }
@@ -252,10 +255,13 @@ class VoiceService : Service() {
             "brain ${brainMs}ms status=${response?.status} " +
                 "route=${response?.route ?: trace?.route} " +
                 "orch=${response?.durationMs ?: brainMs}ms " +
-                "reply=\"${SensitivityClassifier.mask(text).take(120)}\"",
+                "replyChars=${text.length}",
         )
         val needsFollowUp = response?.status == AssistantResponseStatus.NEEDS_CONFIRMATION ||
             response?.status == AssistantResponseStatus.NEEDS_CLARIFICATION
+        val readyNaming = response?.routeReason == com.jarvis.core.routines.ReadyRoutine.COMPLETED_REASON &&
+            response.status == AssistantResponseStatus.PROCESSED
+        val personalFollowUp = response?.routeReason in setOf("personal_complete", "personal_listen", "personal_select")
         lat?.ttsStartAt = SystemClock.elapsedRealtime()
         VoiceController.speak(
             text,
@@ -272,7 +278,11 @@ class VoiceService : Service() {
                 VoiceController.setProcessingBusy(false)
                 val isChat = (response?.route ?: trace?.route?.name) == "CHAT"
                 when {
+                    personalFollowUp -> {
+                        VoiceController.listenForFollowUp(10_000, if (response?.routeReason == "personal_complete") "Назови это…" else "Ответьте на вопрос")
+                    }
                     needsFollowUp -> VoiceController.listenForFollowUp()
+                    readyNaming -> VoiceController.listenForFollowUp()
                     ConversationWindow.keepListening(text, isChat, JarvisSettings.conversationMode(this)) ->
                         VoiceController.listenForFollowUp(ConversationWindow.CONVERSATION_MS)
                 }
@@ -304,7 +314,7 @@ class VoiceService : Service() {
         announcements = AnnouncementWatcher(this).also { it.start() }
         VoiceController.addListener(coreListener)
         coreRegistered = true
-        widgetJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        widgetJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default + SafeCoroutines.handler("widget")).launch {
             JarvisEvents.assistantState.collect { JarvisWidgetProvider.refresh(this@VoiceService) }
         }
     }
@@ -312,6 +322,7 @@ class VoiceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val entry = intent?.getStringExtra(EXTRA_ENTRY) ?: VoiceController.lastEntry
         promiseKept = false
+        lastStartId = startId
         val result = runCatching { handleCommand(intent, entry, startId) }.getOrElse { e ->
             Log.e(TAG, "command ${intent?.action} failed", e)
             CrashReports.record(this, "команда службы голоса упала (${intent?.action})", e)
@@ -320,9 +331,14 @@ class VoiceService : Service() {
         // Запуск через startForegroundService обязывает службу показать уведомление за секунды,
         // иначе система роняет всё приложение (ForegroundServiceDidNotStartInTimeException —
         // самый частый вылет в отчётах тестеров). Если ни одна ветка этого не сделала, делаем сами.
-        if (intent?.getBooleanExtra(EXTRA_FOREGROUND, false) == true && !inForeground && !promiseKept) {
-            placeholderForegroundAndQuit()
-            return START_NOT_STICKY
+        // Служба уже на переднем плане (повторное «включить»): обещание для этого запуска всё равно
+        // надо выполнить — повторяем startForeground с тем же типом, голос не трогаем.
+        if (intent?.getBooleanExtra(EXTRA_FOREGROUND, false) == true && !promiseKept) {
+            if (inForeground && reaffirmForeground(entry)) return result
+            if (engine == null) {
+                placeholderForegroundAndQuit()
+                return START_NOT_STICKY
+            }
         }
         return result
     }
@@ -335,7 +351,7 @@ class VoiceService : Service() {
                 if (engine != null) {
                     if (!enterForeground(entry)) return START_NOT_STICKY
                 } else {
-                    stopSelf()
+                    stopSelf(startId)
                 }
             }
             ACTION_LIVE_START -> {
@@ -374,6 +390,13 @@ class VoiceService : Service() {
         false
     }
 
+    /** Повторный startForeground для уже работающей службы (тип — тот, что уже выдан). */
+    private fun reaffirmForeground(entry: String): Boolean = runCatching {
+        val type = foregroundServiceType.takeIf { it != 0 } ?: ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        startForeground(NOTIFICATION_ID, buildNotification(entry), type)
+        promiseKept = true
+    }.onFailure { Log.w(TAG, "foreground reaffirm refused: ${it.message}") }.isSuccess
+
     /**
      * Обещание «покажу уведомление» дано системе, а микрофон не дали: показываем
      * короткое уведомление без микрофона и сразу закрываемся. Без этого система
@@ -392,7 +415,7 @@ class VoiceService : Service() {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         inForeground = false
         notifyOpenApp()
-        stopSelf()
+        stopSelf(lastStartId)
     }
 
     /** Подсказка, когда голос не смог включиться сам. */
@@ -559,9 +582,13 @@ class VoiceService : Service() {
         // Микрофон на некоторых телефонах падает при остановке: это не повод ронять приложение.
         runCatching { engine?.stop() }.onFailure { Log.w(TAG, "engine stop: ${it.message}") }
         engine = null
-        stopForeground(STOP_FOREGROUND_DETACH)
+        // Уведомление уходит вместе со службой: раньше оставалось «Jarvis слушает» с мёртвыми кнопками.
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         inForeground = false
-        stopSelf()
+        // Только если после этой команды не пришёл новый запуск: иначе система ждёт от
+        // остановленной службы startForeground и роняет приложение (вылет у тестеров
+        // Samsung и Honor при быстром «выключить → включить»).
+        stopSelf(lastStartId)
     }
 
     private fun buildNotification(entry: String = VoiceController.ENTRY_UNKNOWN): Notification {
@@ -586,9 +613,9 @@ class VoiceService : Service() {
             .setOngoing(true)
             .setSilent(silent)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .addAction(R.drawable.ic_fui_mic, if (wakeOn) "MUTE" else "WAKE", serviceAction(ACTION_TOGGLE_WAKE))
-            .addAction(R.drawable.ic_fui_live, "LIVE MODE", serviceAction(ACTION_LIVE_START))
-            .addAction(R.drawable.ic_fui_stop, "STOP SERVICE", serviceAction(ACTION_STOP))
+            .addAction(R.drawable.ic_fui_mic, if (wakeOn) "Не слушать" else "Слушать", serviceAction(ACTION_TOGGLE_WAKE))
+            .addAction(R.drawable.ic_fui_live, "Live", serviceAction(ACTION_LIVE_START))
+            .addAction(R.drawable.ic_fui_stop, "Выключить", serviceAction(ACTION_STOP))
             .build()
     }
 
@@ -613,6 +640,8 @@ class VoiceService : Service() {
 
     private var widgetJob: kotlinx.coroutines.Job? = null
     @Volatile private var inForeground = false
+    /** Номер последней команды службы: останавливаемся только если новее нет. */
+    private var lastStartId = 0
     /** Эта команда уже показала уведомление (пусть и временное) — обещание системе выполнено. */
     private var promiseKept = false
 

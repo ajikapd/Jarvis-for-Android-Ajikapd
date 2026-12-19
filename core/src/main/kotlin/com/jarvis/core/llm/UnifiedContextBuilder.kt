@@ -109,7 +109,7 @@ class UnifiedContextBuilder {
             }
         }.trim().take(maxDataChars)
 
-        val system = JarvisSystemPrompt.build(input.persona, input.kind, input.budget)
+        val system = JarvisSystemPrompt.build(input.persona, input.kind, input.budget, input.assistantName)
         val legacyMem = rankedMem.joinToString("; ") { it.text.take(48) }.take(120)
 
         val fullSystem = if (untrusted.isBlank()) system else {

@@ -1,0 +1,252 @@
+# Золотой набор: фраза → ожидаемое решение. Формат (через табуляцию):
+#   фраза	решение	параметры
+# решение: id команды (выполнить), confirm:id, ask:id, clarify, chat, denied.
+# параметры: имя=значение через «;» (duration=секунды, time=ЧЧ:ММ, percent=N, day=tomorrow|weekday5|…,
+#            text/app/query/contact/city=как сказано). Пустые — не проверяются.
+# Строки, начинающиеся с «>», — продолжение диалога (контекст с предыдущей строки сохраняется).
+
+# Команды, сказанные владельцем на записи (этап 1–3, телефон)
+который час	time.now
+какая погода	weather.get
+включи свет	flashlight.on
+открой ютуб	app.open	app=ютуб
+напомни купить хлеб	ask:reminder.create
+погода на завтра	weather.get	day=tomorrow
+выключи фонарик	flashlight.off
+ты тут	chat
+придумай имя для кота	chat
+переведи на английский добрый вечер	chat
+
+# Время и дата
+сколько времени	time.now
+сколько сейчас времени	time.now
+джарвис который час	time.now
+подскажи время пожалуйста	time.now
+какое сегодня число	date.today
+какой сегодня день недели	date.today
+
+# Фонарик (в т.ч. ошибки распознавания)
+включи фонарик	flashlight.on
+включи фонари	flashlight.on
+зажги свет	flashlight.on
+посвети	flashlight.on
+погаси свет	flashlight.off
+выключи фонари	flashlight.off
+
+# Громкость и яркость
+громкость на 40 процентов	volume.set	percent=40
+поставь громкость пятьдесят	volume.set	percent=50
+сделай погромче	volume.up
+громче	volume.up
+сделай потише	volume.down
+убавь звук	volume.down
+выключи звук	volume.mute
+яркость на 70%	brightness.set	percent=70
+сделай ярче	brightness.up
+сделай экран темнее	brightness.down
+яркость	ask:brightness.set
+
+# Таймер и будильник
+поставь таймер на 5 минут	timer.set	duration=300
+таймер на полчаса	timer.set	duration=1800
+засеки десять минут	timer.set	duration=600
+таймер на полтора часа	timer.set	duration=5400
+поставь таймер	ask:timer.set
+поставь будильник на 7 утра	alarm.set	time=07:00
+разбуди меня в шесть тридцать	alarm.set	time=06:30
+будильник на завтра на восемь утра	alarm.set	time=08:00;day=tomorrow
+будильник на 19:45	alarm.set	time=19:45
+поставь будильник на 7 утра по будням	alarm.set	time=07:00;repeat=weekdays
+разбуди меня по выходным в 9	alarm.set	time=09:00;repeat=weekends
+будильник каждый день в 6:30	alarm.set	time=06:30;repeat=daily
+поставь будильник по понедельникам и средам на 7 утра	alarm.set	time=07:00;repeat=days5
+поставь будильник	ask:alarm.set
+
+# Свой будильник и таймер: стоп, отложить, статус, отмена
+стоп	ring.stop
+выключи будильник	ring.stop
+хватит	ring.stop
+отложи будильник	ring.snooze
+отложи на десять минут	ring.snooze	duration=600
+еще пять минут	ring.snooze
+сколько осталось на таймере	timer.status
+отмени таймер	timer.cancel
+сбрось таймер	timer.cancel
+отмени будильник	alarm.cancel
+убери будильник на семь утра	alarm.cancel	time=07:00
+какие будильники стоят	alarm.list
+когда будильник	alarm.list
+останови музыку	music.pause
+
+# Напоминания и заметки (запись — только по явной формулировке)
+напомни через 10 минут выключить плиту	reminder.create	duration_in=600;text=выключить плиту
+напомни завтра в 9 утра позвонить маме	reminder.create	day=tomorrow;time=09:00;text=позвонить маме
+напомни мне в пятницу забрать посылку	reminder.create	day=weekday5;text=забрать посылку
+запиши заметку купить молоко	note.create	text=купить молоко
+запиши что ключи в куртке	note.create	text=ключи в куртке
+
+# Приложения и музыка
+запусти телеграм	app.open	app=телеграм
+включи музыку	music.play
+поставь на паузу	music.pause
+останови музыку	music.pause
+следующий трек	music.next
+предыдущая песня	music.prev
+
+# Звонки и сообщения — всегда с подтверждением
+позвони маме	confirm:call.contact	contact=маме
+набери сергея	confirm:call.contact	contact=сергея
+напиши маме что я опоздаю	confirm:sms.send	contact=маме;text=я опоздаю
+позвони	ask:call.contact
+
+# Погода
+что с погодой на завтра	weather.get	day=tomorrow
+погода в москве	weather.get	city=москве
+нужен ли сегодня зонт	weather.get	day=today
+сколько градусов на улице	weather.get
+
+# Разговор — не команды
+как дела	chat
+расскажи анекдот	chat
+что ты умеешь	chat
+спасибо	chat
+
+# Составные команды
+выключи свет и поставь будильник на семь утра	flashlight.off+alarm.set
+
+# Диалоги: ответ на вопрос, подтверждение, продолжение, отмена
+поставь таймер	ask:timer.set
+>на пять минут	timer.set	duration=300
+напомни купить хлеб	ask:reminder.create
+>через час	reminder.create	duration_in=3600;text=купить хлеб
+позвони маме	confirm:call.contact
+>да	call.contact	contact=маме
+позвони маме	confirm:call.contact
+>отмена	cancelled
+какая погода	weather.get
+>а завтра	weather.get	day=tomorrow
+>а в москве	weather.get	city=москве;day=tomorrow
+сделай погромче	volume.up
+>еще	volume.up
+открой эту	ask:app.open
+открой ну эту как его	ask:app.open
+запиши это	ask:note.create
+прочитай уведомления	notif.read
+что пришло	notif.read
+кто мне писал	notif.read
+есть новые сообщения	notif.read
+прочитай сообщения	notif.read
+ответь что скоро буду	confirm:notif.reply	text=скоро буду
+ответь ок	confirm:notif.reply	text=ок
+ответь	ask:notif.reply
+очисти уведомления	confirm:notif.clear
+напиши маме что я опоздаю	confirm:sms.send	contact=маме;text=я опоздаю
+ответь на сообщение скоро буду	confirm:notif.reply	text=скоро буду
+ответь в телеграме ок	confirm:notif.reply	text=ок
+ответь на него что перезвоню	confirm:notif.reply	text=перезвоню
+ответь на сообщение	ask:notif.reply
+запомни что я пью кофе без сахара	memory.remember	text=я пью кофе без сахара
+запомни что ключи в куртке	memory.remember	text=ключи в куртке
+что ты обо мне знаешь	memory.recall
+что ты помнишь	memory.recall
+забудь что я пью кофе	memory.forget	text=я пью кофе
+забудь всё обо мне	confirm:memory.clear
+очисти память	confirm:memory.clear
+включи не беспокоить	dnd.on
+режим не беспокоить	dnd.on
+выключи не беспокоить	dnd.off
+сводка на день	brief.today
+брифинг	brief.today
+какие планы на сегодня	brief.today
+экранное время	screen.time
+сколько я сегодня сидел в телефоне	screen.time	app=в телефоне
+сколько я провёл в ютубе	screen.time	app=в ютубе
+кто мне звонил	calls.recent
+пропущенные звонки	calls.recent
+когда день рождения у мамы	birthday.when	contact=мамы
+когда у сергея день рождения	birthday.when	contact=сергея
+узнай когда день рождения у кати	birthday.when	contact=кати
+у кого скоро день рождения	birthday.upcoming
+ближайшие дни рождения	birthday.upcoming
+позвони маме	confirm:call.contact	contact=маме
+мне нужен будет зонт	weather.get
+сколько я потратил за неделю	spend.summary
+мои расходы за месяц	spend.summary
+следи за ценой на наушники до 5000 рублей	prices.add	target=5000;item=на наушники до рублей
+что с ценами	prices.check
+проверь цены	prices.check
+
+# Telegram, агент, дорога, интернет, календарь, экран, система, телефон, контакты
+напиши в телеграм саше привет как дела	confirm:tg.send	contact=саше;text=привет как дела
+напиши саше в телеграм буду через час	confirm:tg.send	contact=саше;text=буду через час
+отправь маме в телеге что я задержусь	confirm:tg.send	contact=маме;text=я задержусь
+черкни папе в тг перезвони	confirm:tg.send	contact=папе;text=перезвони
+напиши маме что я опоздаю	confirm:sms.send	contact=маме;text=я опоздаю
+сделай сам включи тёмную тему в ютубе	agent.do	task=включи темную тему в ютубе
+сделай за меня закажи такси домой	agent.do	task=закажи такси домой
+как доехать до вокзала	route.to
+маршрут домой	route.to	place=домой
+где ближайшая аптека	places.near
+найди кафе рядом	places.near
+где я нахожусь	location.where
+какой у меня адрес	location.where
+какой курс доллара	rates.get
+сколько стоит евро	rates.get
+какие новости	news.get
+найди в интернете рецепт борща	web.search	query=рецепт борща
+загугли погода в сочи	web.search	query=погода в сочи
+кто такой илон маск	web.answer	topic=илон маск
+что такое квантовый компьютер	web.answer	topic=квантовый компьютер
+создай событие завтра в 15 встреча с сашей	calendar.add	day=tomorrow;time=15:00
+что у меня в календаре завтра	calendar.list	day=tomorrow
+сделай скриншот	screenshot
+открой камеру	camera.open
+сделай селфи	camera.open
+покажи последние фото	photos.open
+скопируй привет мир	clip.copy	text=привет мир
+что в буфере обмена	clip.read
+найди файл отчёт	files.find	name=отчет
+открой загрузки	files.find
+включи вайфай	wifi.on
+выключи вайфай	wifi.off
+включи блютуз	bt.on
+выключи блютуз	bt.off
+включи режим полёта	airplane.toggle
+включи мобильный интернет	data.toggle
+включи геолокацию	gps.toggle
+раздай интернет	hotspot.toggle
+включи автоповорот	rotate.on
+выключи автоповорот	rotate.off
+включи энергосбережение	saver.toggle
+сколько заряда	battery.status
+на сколько хватит батареи	battery.status
+сколько свободной памяти	storage.status
+какое состояние телефона	phone.status
+какой номер у димы	contact.info	contact=димы
+скажи номер телефона сергея	contact.info	contact=сергея
+какой мой номер	phone.mynumber
+открой телеграм	app.open	app=телеграм
+
+# Перенесено из Free и найдено прогонами (22.11)
+какие у меня напоминания	reminder.list
+отмени напоминание про почту	reminder.cancel	text=почту
+запусти секундомер	stopwatch.start
+сколько на секундомере	stopwatch.status
+останови секундомер	stopwatch.stop
+включи автояркость	autobright.on
+что у меня завтра	day.plan	day=tomorrow
+включи режим без звука	silent.on
+выключи режим без звука	silent.off
+выключи звук	volume.mute
+включи впн	vpn.open
+что на экране	screen.read
+статус систем	phone.status
+продолжи	music.resume
+через десять минут выключи фонарик	delay.run	duration=600;text=выключи фонарик
+посчитай двести тридцать умножить на семь	calc
+открой телеграм и найди избранное	app.open	app=телеграм
+хочу зайти в телеграм	app.open	app=телеграм
+зайди в настройки	app.open	app=настройки
+сделай экран потемнее	brightness.down
+тут темно, дай свет	flashlight.on
+верни звук	volume.up

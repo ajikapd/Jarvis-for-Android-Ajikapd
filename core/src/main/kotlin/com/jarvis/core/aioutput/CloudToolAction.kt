@@ -38,7 +38,7 @@ object CloudToolAction {
         reminder {"action":"add|list|cancel","phrase":"что и когда, словами пользователя","query":"какое отменить"}
         volume {"direction":"up|down|max|mute|unmute"} или {"direction":"set","percent":0-100}
         brightness {"direction":"up|down|max"} или {"direction":"set","percent":0-100}
-        timer {"minutes":N,"seconds":N} или {"action":"cancel|status"} или {"action":"alarm","hour":0-23,"minute":0-59}
+        timer {"minutes":N,"seconds":N} или {"action":"cancel|status"} или {"action":"alarm","hour":0-23,"minute":0-59,"days":маска_дней,"daily":true|false} (маска: Пн=1, Вт=2, Ср=4, Чт=8, Пт=16, Сб=32, Вс=64)
         launcher {"action":"open","app":"название"}
         music {"action":"play","query":"что включить"} или {"action":"pause|resume|next|previous|status"}
         weather {"city":"город","day":0|1|2}

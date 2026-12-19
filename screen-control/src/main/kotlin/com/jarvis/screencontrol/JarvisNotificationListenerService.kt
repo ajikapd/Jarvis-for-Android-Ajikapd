@@ -122,8 +122,16 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         return false
     }
 
+    private fun currentNotifications(): Array<StatusBarNotification>? = try {
+        activeNotifications
+    } catch (_: SecurityException) {
+        // Android может отозвать токен до вызова onListenerDisconnected при переподключении.
+        Log.w(TAG, "Notification access is temporarily unavailable")
+        null
+    }
+
     fun refresh() {
-        val fresh = activeNotifications?.map { keyOf(it) to toInfo(it) }.orEmpty()
+        val fresh = currentNotifications()?.map { keyOf(it) to toInfo(it) }.orEmpty()
         synchronized(cache) {
             cache.clear()
             fresh.forEach { (k, v) -> cache[k] = v }
@@ -164,7 +172,7 @@ class JarvisNotificationListenerService : NotificationListenerService() {
     /** Ответ текстом в уведомление (WhatsApp/Telegram/SMS и т.п.). */
     fun replyText(key: String, text: String): Boolean {
         if (text.isBlank()) return false
-        val sbn = activeNotifications?.firstOrNull { it.key == key } ?: run {
+        val sbn = currentNotifications()?.firstOrNull { it.key == key } ?: run {
             refresh()
             return false
         }

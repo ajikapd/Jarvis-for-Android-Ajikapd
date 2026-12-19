@@ -47,6 +47,7 @@ internal class DeviceLocation(private val context: Context) {
         else providers(lm).isNotEmpty()
     }
 
+    @android.annotation.SuppressLint("MissingPermission") // hasPermission checks both location grants.
     fun current(): Spot? {
         if (!hasPermission()) return saved()
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return saved()
@@ -67,7 +68,9 @@ internal class DeviceLocation(private val context: Context) {
     }
 
     /** Свежая точка за несколько секунд (Android 11+). */
+    @android.annotation.SuppressLint("MissingPermission") // Location permission is checked again before the request.
     private fun fresh(lm: LocationManager): Location? {
+        if (!hasPermission()) return null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val provider = providers(lm).firstOrNull { it != LocationManager.PASSIVE_PROVIDER } ?: return null
         val latch = CountDownLatch(1)

@@ -25,6 +25,8 @@ class OpenAiSpeechTtsBackend(
     private val online: () -> Boolean = { true },
     private val connectTimeoutMs: Int = 8_000,
     private val readTimeoutMs: Int = 30_000,
+    private val requireApiKey: Boolean = true,
+    private val responseFormat: String = "pcm",
 ) : StreamingTtsBackend {
     override val id: String = "tts.cloud.openai_speech"
     override val kind: VoiceProviderKind = VoiceProviderKind.CLOUD
@@ -34,7 +36,7 @@ class OpenAiSpeechTtsBackend(
 
     override fun availability(): VoiceProviderAvailability {
         if (!online()) return VoiceProviderAvailability.UNAVAILABLE
-        if (apiKeyProvider().isBlank() || baseUrlProvider().isBlank()) {
+        if ((requireApiKey && apiKeyProvider().isBlank()) || baseUrlProvider().isBlank()) {
             return VoiceProviderAvailability.UNAVAILABLE
         }
         return VoiceProviderAvailability.AVAILABLE
@@ -48,7 +50,7 @@ class OpenAiSpeechTtsBackend(
         if (cancelFlag()) return err(TtsErrorKind.CANCELLED, voice)
         val key = apiKeyProvider()
         val base = baseUrlProvider().trim().trimEnd('/')
-        if (key.isBlank() || base.isBlank()) return err(TtsErrorKind.AUTH, voice)
+        if ((requireApiKey && key.isBlank()) || base.isBlank()) return err(TtsErrorKind.AUTH, voice)
 
         val modelId = voice.model.ifBlank { model }
         val voiceId = voice.voice.ifBlank { defaultVoice }.let {
@@ -58,21 +60,26 @@ class OpenAiSpeechTtsBackend(
             .put("model", modelId)
             .put("input", text.take(4096))
             .put("voice", voiceId)
-            .put("response_format", "pcm")
+            .put("response_format", responseFormat)
             .toString()
 
-        val url = "$base/audio/speech"
+        val url = when {
+            base.endsWith("/audio/speech") -> base
+            base.endsWith("/v1") -> "$base/audio/speech"
+            else -> "$base/v1/audio/speech"
+        }
         val t0 = System.currentTimeMillis()
         return try {
             if (cancelFlag()) return err(TtsErrorKind.CANCELLED, voice)
             val conn = (URI(url).toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 doInput = true
                 doOutput = true
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer $key")
+                if (key.isNotBlank()) setRequestProperty("Authorization", "Bearer $key")
             }
             try {
                 conn.outputStream.use { os ->
@@ -90,11 +97,12 @@ class OpenAiSpeechTtsBackend(
                 }
                 if (bytes.isEmpty()) return err(TtsErrorKind.DECODING, voice, setupMs)
                 if (cancelFlag()) return err(TtsErrorKind.CANCELLED, voice, setupMs)
-                val samples = pcm16leToFloat(bytes)
+                val audio = if (responseFormat == "wav") com.jarvis.core.voice.PcmWav.decode(bytes)
+                    else com.jarvis.core.voice.PcmWav.Audio(pcm16leToFloat(bytes), OPENAI_PCM_RATE)
                 val synthMs = (System.currentTimeMillis() - t0).coerceAtLeast(0L)
                 TtsAudioResult(
-                    samples = samples,
-                    sampleRateHz = OPENAI_PCM_RATE,
+                    samples = audio.samples,
+                    sampleRateHz = audio.sampleRateHz,
                     provider = id,
                     model = modelId,
                     voice = voiceId,
@@ -140,6 +148,7 @@ class OpenAiSpeechTtsBackend(
         while (true) {
             val n = input.read(tmp)
             if (n <= 0) break
+            require(buf.size() + n <= 16 * 1024 * 1024) { "TTS audio is too large" }
             buf.write(tmp, 0, n)
         }
         return buf.toByteArray()

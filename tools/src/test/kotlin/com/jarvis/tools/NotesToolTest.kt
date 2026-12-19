@@ -19,7 +19,7 @@ class NotesToolTest {
         tool.execute(ToolCall(requestId = "r", toolId = "notes", arguments = mapOf("phrase" to phrase))).message
 
     @Test fun fullCycle() {
-        assertEquals("Записал, сэр.", say("запиши в покупки молоко и хлеб"))
+        assertEquals("Записал в список покупок, сэр. Прочитать: «что в покупках».", say("запиши в покупки молоко и хлеб"))
         assertEquals("В покупках: молоко, хлеб.", say("что в списке покупок"))
         assertEquals("Вычеркнул, сэр.", say("вычеркни молоко из покупок"))
         assertEquals("В покупках: хлеб.", say("что в покупках"))

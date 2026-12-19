@@ -31,6 +31,23 @@ object JarvisSettings {
     }
 
     // ── Личность ──────────────────────────────────────────────────
+    fun assistantName(context: Context): String = com.jarvis.core.nlp.AssistantIdentity.displayName(
+        prefs(context).getString("assistant_name", "").orEmpty(),
+    )
+
+    fun setAssistantName(context: Context, value: String): Boolean {
+        if (!com.jarvis.core.nlp.AssistantIdentity.validName(value)) return false
+        return prefs(context).edit().putString("assistant_name", value.trim()).commit()
+    }
+
+    /** Подпись последнего сохранённого ядром слова; сам шаблон находится в custom_wake.bin. */
+    fun wakeWord(context: Context): String = prefs(context).getString("wake_word", null)
+        ?.takeIf { it.isNotBlank() } ?: com.jarvis.core.nlp.AssistantIdentity.DEFAULT_NAME
+
+    internal fun syncWakeWord(context: Context, value: String?) {
+        prefs(context).edit().putString("wake_word", value).apply()
+    }
+
     val PERSONAS = listOf("CLASSIC", "FRIENDLY", "MINIMAL", "DEVELOPER")
     fun persona(context: Context): String =
         prefs(context).getString("persona", "CLASSIC") ?: "CLASSIC"
@@ -73,8 +90,9 @@ object JarvisSettings {
         prefs(context).edit().putBoolean("announce_$kind", on).apply()
     }
 
+    /** 0 — низкая, 1 — средняя (по умолчанию), 2 — высокая. «Высокая» по умолчанию будила на видео и разговоры. */
     fun wakeSensitivity(context: Context): Int =
-        prefs(context).getInt("wake_sensitivity", 2)
+        prefs(context).getInt("wake_sensitivity", 1)
 
     fun setWakeSensitivity(context: Context, value: Int) {
         prefs(context).edit().putInt("wake_sensitivity", value.coerceIn(0, 2)).apply()
@@ -82,6 +100,9 @@ object JarvisSettings {
 
     /** «Только мой голос»: действует, когда записан образец. */
     fun voiceLock(context: Context): Boolean = prefs(context).getBoolean("voice_lock", true)
+
+    /** Слух из Rust-ядра (быстрее и точнее). false — старый конвейер (sherpa + KWS). */
+    fun coreHearing(context: Context): Boolean = prefs(context).getBoolean("core_hearing", true)
 
     fun setVoiceLock(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("voice_lock", on).apply()

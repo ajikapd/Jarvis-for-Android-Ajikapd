@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -21,13 +23,15 @@ private abstract class IntentTool(private val context: Context) : Tool {
     protected abstract fun intentFor(call: ToolCall): Intent?
     protected abstract val done: String
     protected abstract val missing: String
+    protected open fun resultMessage(call: ToolCall): String = done
+    protected open fun resultData(call: ToolCall): Map<String, Any> = emptyMap()
 
     override fun execute(call: ToolCall): ToolResult {
         val intent = intentFor(call)
             ?: return ToolResult(call.requestId, definition.id, ToolResultStatus.AMBIGUOUS, missing)
         return try {
-            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            ToolResult(call.requestId, definition.id, ToolResultStatus.SUCCESS, done)
+            context.launchActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            ToolResult(call.requestId, definition.id, ToolResultStatus.SUCCESS, resultMessage(call), resultData(call))
         } catch (t: Throwable) {
             ToolResult(call.requestId, definition.id, ToolResultStatus.FAILED, "Нет подходящего приложения, сэр.")
         }
@@ -41,11 +45,22 @@ private fun textParameter(name: String, description: String) =
 fun navigationTool(context: Context, places: PlaceBook? = null): Tool = object : IntentTool(context) {
     override val definition = ToolDefinition(
         id = "navigate", name = "Навигация", description = "Проложить маршрут или показать место на карте",
-        parameters = listOf(textParameter("destination", "куда")),
+        parameters = listOf(
+            textParameter("destination", "куда"),
+            ToolParameter("package", "выбранный навигатор", ParameterType.STRING, required = false),
+        ),
         riskLevel = RiskLevel.SAFE, onlineRequirement = OnlineRequirement.LOCAL_ONLY,
     )
     override val done = "Открываю маршрут, сэр."
     override var missing = "Куда прокладывать маршрут, сэр?"
+
+    private fun target(call: ToolCall, place: String) = NavigationTarget.forApp(place, call.arguments["package"]?.toString())
+
+    override fun resultMessage(call: ToolCall): String = if (call.arguments["package"] == null) done
+        else if (target(call, "").routeRequested) "Передаю пункт назначения навигатору."
+        else "Открываю адрес в навигаторе. Выберите маршрут."
+
+    override fun resultData(call: ToolCall): Map<String, Any> = mapOf("route_requested" to target(call, "").routeRequested)
 
     override fun intentFor(call: ToolCall): Intent? {
         val spoken = call.arguments["destination"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
@@ -56,7 +71,9 @@ fun navigationTool(context: Context, places: PlaceBook? = null): Tool = object :
             missing = "Адрес $what не сохранён, сэр. Скажите: запомни адрес $what, и сам адрес."
             return null
         }
-        return Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place)))
+        return Intent(Intent.ACTION_VIEW, Uri.parse(target(call, place).uri)).apply {
+            call.arguments["package"]?.toString()?.takeIf { it.isNotBlank() }?.let(::setPackage)
+        }
     }
 }
 

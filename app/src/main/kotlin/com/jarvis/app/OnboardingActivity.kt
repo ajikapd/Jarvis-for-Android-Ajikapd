@@ -24,14 +24,16 @@ class OnboardingActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { refreshUi() }
 
+    /** Звонки, контакты, SMS… спрашиваем по кнопке «Запустить» и идём дальше, когда человек ответил. */
     private val runtimeBatchLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { refreshUi() }
+    ) { finishOnboarding() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_onboarding)
         setupButtons()
+        labelSteps()
         refreshUi()
     }
 
@@ -60,6 +62,9 @@ class OnboardingActivity : AppCompatActivity() {
             refreshUi()
             PermissionsHelper.openAutoStartSettings(this)
         }
+        findViewById<Button>(R.id.btnBgStart).setOnClickListener {
+            PermissionsHelper.openBackgroundStartSettings(this)
+        }
         findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
             RestrictedSettingsHelp.thenOpen(this) { PermissionsHelper.openAccessibilitySettings(this) }
         }
@@ -70,14 +75,9 @@ class OnboardingActivity : AppCompatActivity() {
             PermissionsHelper.openWriteSettings(this)
         }
         findViewById<Button>(R.id.btnStart).setOnClickListener {
-            requestExtraRuntime()
-            prefs().edit()
-                .putBoolean(PREF_ONBOARDING_DONE, true)
-                .putBoolean(PREF_AUTOSTART_VISITED, true)
-                .apply()
-            VoiceController.start(this)
-            // Дальше: выбор интерфейса, гид, сам интерфейс.
-            UiMode.continueFrom(this)
+            // Раньше окно закрывалось сразу, и системный вопрос о разрешениях повисал над следующим
+            // экраном (на части прошивок — терялся). Теперь — сначала ответ, потом дальше.
+            if (!requestExtraRuntime()) finishOnboarding()
         }
         if (BuildConfig.DEBUG) {
             findViewById<com.google.android.material.card.MaterialCardView>(R.id.stepDebugConsole)
@@ -88,7 +88,22 @@ class OnboardingActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestExtraRuntime() {
+    private var finished = false
+
+    private fun finishOnboarding() {
+        if (finished || isFinishing) return
+        finished = true
+        prefs().edit()
+            .putBoolean(PREF_ONBOARDING_DONE, true)
+            .putBoolean(PREF_AUTOSTART_VISITED, true)
+            .apply()
+        if (PermissionsHelper.isAudioRecordGranted(this)) VoiceController.start(this)
+        // Дальше: выбор интерфейса, гид, сам интерфейс.
+        UiMode.continueFrom(this)
+    }
+
+    /** true — системный вопрос показан, продолжим из его ответа. */
+    private fun requestExtraRuntime(): Boolean {
         val needed = listOf(
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.CALL_PHONE,
@@ -103,9 +118,37 @@ class OnboardingActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) !=
                 android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-        if (needed.isNotEmpty()) {
-            runtimeBatchLauncher.launch(needed.toTypedArray())
+        if (needed.isEmpty()) return false
+        return runCatching { runtimeBatchLauncher.launch(needed.toTypedArray()) }.isSuccess
+    }
+
+    /** Подписи пунктов понятными словами и с номерами по порядку (пункт автозапуска есть не везде). */
+    private fun labelSteps() {
+        val autostart = PermissionsHelper.hasAutoStartSettings(this)
+        findViewById<android.view.View>(R.id.stepBgStart).visibility =
+            if (PermissionsHelper.isXiaomi()) android.view.View.VISIBLE else android.view.View.GONE
+        findViewById<android.view.View>(R.id.stepAutoStart).visibility =
+            if (autostart) android.view.View.VISIBLE else android.view.View.GONE
+        val steps = buildList {
+            add(R.id.stepRecordAudioStatus to "Микрофон — слышать «Джарвис»")
+            if (PermissionsHelper.postNotificationsPermission() != null) add(R.id.stepNotificationsStatus to "Уведомления — значок работы в фоне")
+            add(R.id.stepOverlayStatus to "Поверх других приложений")
+            add(R.id.stepBatteryStatus to "Работа в фоне без ограничений батареи")
+            if (autostart) add(R.id.stepAutoStartStatus to "Автозапуск (${PermissionsHelper.vendorName()})")
+            if (PermissionsHelper.isXiaomi()) add(R.id.stepBgStartStatus to "Окна в фоне — чтобы открывать приложения")
+            add(R.id.stepAccessibilityStatus to "Спец. возможности — нажимать в приложениях")
+            add(R.id.stepNotificationListenerStatus to "Чтение уведомлений и управление музыкой")
+            add(R.id.stepWriteSettingsStatus to "Яркость и системные настройки")
         }
+        steps.forEachIndexed { i, (id, text) -> findViewById<android.widget.TextView>(id).text = "${i + 1}. $text" }
+        // До Android 13 разрешение на уведомления не нужно — пункт лишний.
+        if (PermissionsHelper.postNotificationsPermission() == null) {
+            findViewById<android.view.View>(R.id.stepNotifications).visibility = android.view.View.GONE
+        }
+        findViewById<Button>(R.id.btnStart).text = "Запустить Джарвиса"
+        findViewById<android.widget.TextView>(R.id.subtitle).text = "Голосовой ассистент. " +
+            (if (PermissionsHelper.postNotificationsPermission() != null) "Обязательны первые два пункта" else "Обязателен первый пункт") +
+            ", остальное — по желанию."
     }
 
     private fun refreshUi() {
@@ -124,9 +167,10 @@ class OnboardingActivity : AppCompatActivity() {
         setStatus(R.id.stepNotifications, R.id.btnNotifications, notifOk)
         setStatus(R.id.stepOverlay, R.id.btnOverlay, overlayOk)
         setStatus(R.id.stepBattery, R.id.btnBattery, batteryOk)
-        // HyperOS не даёт проверить автозапуск программно — после открытия экрана считаем настроенным.
-        val autostartOk = prefs().getBoolean(PREF_AUTOSTART_VISITED, false)
+        // Реальная проверка автозапуска: подписка на boot-события + наличие OEM-настроек + визит.
+        val autostartOk = PermissionsHelper.autoStartStatus(this, prefs().getBoolean(PREF_AUTOSTART_VISITED, false)).ready
         setStatus(R.id.stepAutoStart, R.id.btnAutoStart, autostartOk)
+        setStatus(R.id.stepBgStart, R.id.btnBgStart, PermissionsHelper.canStartFromBackground(this))
         setStatus(R.id.stepAccessibility, R.id.btnAccessibility, a11yOk)
         setStatus(R.id.stepNotificationListener, R.id.btnNotificationListener, nlsOk)
         setStatus(R.id.stepWriteSettings, R.id.btnWriteSettings, writeOk)

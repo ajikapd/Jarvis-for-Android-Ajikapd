@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 
 /** Запускает сценарии по событиям телефона. Подтверждения работают как у голосовых команд. */
 class EventRoutineRunner(private val context: Context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + SafeCoroutines.handler("routines"))
     private val store = PrefsEventRoutines(context)
     private val routines = PrefsCustomRoutines(context)
     private val launcher = LauncherTool(context)

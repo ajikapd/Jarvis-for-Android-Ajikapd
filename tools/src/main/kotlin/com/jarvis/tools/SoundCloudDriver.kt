@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.app.KeyguardManager
 import android.app.SearchManager
 import android.content.Context
@@ -70,7 +72,7 @@ internal class SoundCloudDriver(
         if (!power.isInteractive || keyguard.isKeyguardLocked) return PlayerResult.LOCKED
         if (!ScreenController.isAvailable()) return PlayerResult.NO_ACCESS
         val before = ScreenController.activePackageName()
-        context.startActivity(
+        context.launchActivity(
             Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
                 putExtra(SearchManager.QUERY, query)
                 setPackage(PACKAGE)

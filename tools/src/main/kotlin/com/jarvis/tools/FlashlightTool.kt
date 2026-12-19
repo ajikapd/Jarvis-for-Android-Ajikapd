@@ -58,7 +58,13 @@ class FlashlightTool(private val context: Context) : Tool {
             requestId = call.requestId,
             toolId = definition.id,
             status = ToolResultStatus.FAILED,
-            message = "Не удалось переключить фонарик: ${t.message ?: t.javaClass.simpleName}"
+            message = when {
+                // Камеру держит другое приложение (открыта камера, видеозвонок): фонарик недоступен.
+                t.message.orEmpty().contains("CAMERA_IN_USE") || t.message.orEmpty().contains("MAX_CAMERAS_IN_USE") ||
+                    t.message.orEmpty().contains("CAMERA_DISABLED") ->
+                    "Фонарик сейчас занят камерой, сэр. Закройте камеру или видеозвонок и повторите."
+                else -> "Не удалось переключить фонарик, сэр."
+            }
         )
     }
 

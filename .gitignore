@@ -84,3 +84,18 @@ __pycache__/
 guide_media/
 site_package/
 releases/
+
+# ── Free root: экспорты, сборки, личное ──
+dist/
+tmp/
+_smoke_16/
+tg чат/
+website/
+
+# Update delivery: local credentials and extracted device APKs
+.gradle-home/
+.env.*
+!.env.example
+**/keystore.properties
+**/.build-tmp/
+**/release-staging/

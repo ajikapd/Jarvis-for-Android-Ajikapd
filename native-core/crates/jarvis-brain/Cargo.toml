@@ -1,0 +1,13 @@
+[package]
+name = "jarvis-brain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Понимание команд: каталог, разбор параметров (числа, время, даты), сопоставление, решение"
+
+[dependencies]
+log.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"

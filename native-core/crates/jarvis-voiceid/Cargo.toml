@@ -1,0 +1,15 @@
+[package]
+name = "jarvis-voiceid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Голос владельца: fbank как в Kaldi и CAM++ (3D-Speaker) на tract"
+
+[dependencies]
+log.workspace = true
+tract-onnx = "=0.23.9"
+realfft = "=3.5.0"
+
+[dev-dependencies]
+hound = "3.5"

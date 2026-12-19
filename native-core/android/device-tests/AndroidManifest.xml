@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.jarvis.stage3.probe">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <application android:label="Stage 3 recording probe" android:allowBackup="false">
+        <activity android:name="com.jarvis.stage3.RecordingProbe" android:exported="true" />
+        <service android:name="com.jarvis.stage3.RecordingProbe$Monitor" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Temporary public recording callback diagnostics, no audio capture" />
+        </service>
+    </application>
+</manifest>

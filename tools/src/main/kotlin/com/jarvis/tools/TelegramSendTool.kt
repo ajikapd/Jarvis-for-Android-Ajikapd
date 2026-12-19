@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.content.Context
 import android.content.Intent
 import com.jarvis.core.common.Tool
@@ -143,7 +145,7 @@ class TelegramSendTool(private val context: Context) : Tool {
             ?: return false
         val intent = pm.getLaunchIntentForPackage(pkg) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        context.launchActivity(intent)
         coordinator.waitForPackage("telegram", timeoutMs = 4_000L)
         return true
     }

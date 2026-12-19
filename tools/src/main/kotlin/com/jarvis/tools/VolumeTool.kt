@@ -18,9 +18,6 @@ import com.jarvis.core.common.model.ToolResultStatus
  */
 class VolumeTool(private val context: Context) : Tool {
 
-    private val audioManager =
-        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
     override val definition = ToolDefinition(
         id = "volume",
         name = "Громкость",
@@ -47,29 +44,25 @@ class VolumeTool(private val context: Context) : Tool {
     override fun execute(call: ToolCall): ToolResult {
         val direction = (call.arguments["direction"] ?: call.arguments["action"]) as? String
         return try {
-            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             when (direction) {
                 "up" -> {
-                    val target = minOf(current + 1, max)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                    MediaDuck.applyVolumeStep(context, AudioManager.ADJUST_RAISE, 1)
                     succes(call, "Громче.")
                 }
                 "down" -> {
-                    val target = maxOf(current - 1, 0)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                    MediaDuck.applyVolumeStep(context, AudioManager.ADJUST_LOWER, 1)
                     succes(call, "Тише.")
                 }
                 "mute" -> {
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                    MediaDuck.applyVolumeSet(context, 0.0)
                     succes(call, "Без звука.")
                 }
                 "unmute" -> {
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.5).toInt(), 0)
-                    succes(call, "Звук 50%.")
+                    val target = MediaDuck.restoreMutedVolume(context)
+                    succes(call, "Звук восстановлен: $target.")
                 }
                 "max" -> {
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+                    MediaDuck.applyVolumeSet(context, 100.0)
                     succes(call, "Максимум.")
                 }
                 "set" -> {
@@ -78,8 +71,7 @@ class VolumeTool(private val context: Context) : Tool {
                         status = ToolResultStatus.AMBIGUOUS,
                         message = "Какой процент громкости?"
                     )
-                    val target = ((percent.toInt() / 100f) * max).toInt().coerceIn(0, max)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                    MediaDuck.applyVolumeSet(context, percent.toDouble())
                     succes(call, "${percent.toInt()}%.")
                 }
                 else -> ToolResult(
@@ -97,9 +89,6 @@ class VolumeTool(private val context: Context) : Tool {
             )
         }
     }
-
-    private fun percent(max: Int, value: Int): Int =
-        if (max <= 0) 0 else (value * 100 / max).coerceIn(0, 100)
 
     private fun succes(call: ToolCall, message: String): ToolResult = ToolResult(
         requestId = call.requestId,

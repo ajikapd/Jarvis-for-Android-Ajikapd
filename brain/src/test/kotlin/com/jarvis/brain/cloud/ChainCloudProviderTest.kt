@@ -152,15 +152,15 @@ class ChainCloudProviderTest {
     }
 
     @Test
-    fun complete_safevOnlyUsesNemotronEndpointEntry() {
+    fun complete_safevOnlyUsesLimuAiEndpointEntry() {
         val fc = FakeCall().apply { behavior = successBehavior }
         val (p, _) = provider(keys = { setOf("safev") }, fakeCall = fc)
         val r = p.complete(req)
         assertEquals(AICompletionStatus.SUCCESS, r.status)
-        assertEquals("safev/nemotron-3-5-lightning", p.lastWinner)
+        assertEquals("safev/limu-ai-1.0", p.lastWinner)
         val entry = com.jarvis.core.cloud.DefaultCloudChain.entries().single { it.providerId == "safev" }
         assertEquals("https://api.safev.ru/v1", entry.baseUrl)
-        assertEquals("nemotron-3-5-lightning", entry.modelId)
+        assertEquals("limu-ai-1.0", entry.modelId)
     }
 
     // 7. thought-теги не попадают в TEXT (ThoughtStripper вырезает блок, даже разорванный между чанками)

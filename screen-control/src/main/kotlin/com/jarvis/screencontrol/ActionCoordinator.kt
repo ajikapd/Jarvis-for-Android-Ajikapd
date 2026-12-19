@@ -369,7 +369,7 @@ class ActionCoordinator(
             return try {
                 val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                context.launchActivity(intent)
                 if (ScreenController.isAvailable()) ScreenController.globalAction("home")
                 ActionResult(true, "Нажал «Домой».", usedFallback = !ScreenController.isAvailable())
             } catch (t: Throwable) {
@@ -571,7 +571,7 @@ class ActionCoordinator(
         if (intent == null) return null
         return try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
+            context.launchActivity(intent)
             ActionResult(true, "Открыл системный экран для «$query».", usedFallback = true)
         } catch (t: Throwable) {
             ActionResult(false, "Не удалось открыть настройки: ${t.message}")
@@ -587,7 +587,7 @@ class ActionCoordinator(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:$packageName"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
+            context.launchActivity(intent)
             ActionResult(true, "Открыл сведения о приложении $packageName.", usedFallback = true)
         } catch (t: Throwable) {
             ActionResult(false, t.message ?: "fail")

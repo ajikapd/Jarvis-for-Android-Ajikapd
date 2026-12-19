@@ -125,7 +125,7 @@ class HomeScreen(host: JarvisActivity) : Screen(host) {
             row.addView(box, lp(0, -1, 1f))
         }
         tile(Ic.BOLT, "Быстрые\nдействия", JarvisActivity.SKILLS)
-        tile(Ic.CLOCK, "Рутины", JarvisActivity.ROUTINES)
+        tile(Ic.CLOCK, "Я собираюсь…", JarvisActivity.ROUTINES)
         tile(Ic.CHART, "Статус\nсистемы", JarvisActivity.STATUS)
         tile(Ic.GLOBE, "Анализ\nситуации", JarvisActivity.SCAN)
         return row
@@ -207,13 +207,13 @@ class HomeScreen(host: JarvisActivity) : Screen(host) {
             AssistantState.LISTENING -> host.lastPartial.ifBlank { "Скажите, что нужно сделать" }
             AssistantState.THINKING -> STEPS.getOrElse(host.answerStep) { STEPS[1] }
             AssistantState.EXECUTING -> "Выполняю действие"
-            AssistantState.SPEAKING -> "Скажите «Джарвис», чтобы перебить"
-            else -> "Скажите «Джарвис» или нажмите на микрофон"
+            AssistantState.SPEAKING -> "Скажите «${JarvisSettings.wakeWord(host)}», чтобы перебить"
+            else -> if (com.jarvis.tools.DurableTimer.remaining(host) > 0) "Спросите: «Сколько осталось?»" else "Скажите: «${JarvisSettings.wakeWord(host)}, запиши команду Репетиция»"
         }
         status.text = when {
             !on -> "Выключен"
             state == AssistantState.STARTING -> "Запускаюсь"
-            else -> "Онлайн · слышу «Джарвис»"
+            else -> "Онлайн · слышу «${JarvisSettings.wakeWord(host)}»"
         }
         status.setTextColor(if (on) skin.good else skin.muted)
         statusDot.background = android.graphics.drawable.GradientDrawable().apply {

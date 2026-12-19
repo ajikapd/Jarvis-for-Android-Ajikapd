@@ -123,6 +123,18 @@ class SmsTool(private val context: Context) : Tool {
         }
     }
 
+    private fun isMessengerName(raw: String): Boolean {
+        val w = raw.lowercase().trim().removePrefix("в ").trim()
+        return w == "telegram" || w == "тг" || w.startsWith("телеграм") || w.startsWith("телег") ||
+            w == "whatsapp" || w.startsWith("ватсап") || w.startsWith("вотсап") || w.startsWith("вацап") ||
+            w == "viber" || w.startsWith("вайбер") || w == "max" || w == "макс" || w == "вк" || w.startsWith("вконтакт")
+    }
+
+    private fun looksLikeNumber(raw: String): Boolean {
+        val digits = raw.count { it.isDigit() }
+        return digits >= 3 && raw.all { it.isDigit() || it in "+-() " }
+    }
+
     private fun send(call: ToolCall): ToolResult {
         try {
             val text = call.arguments["text"] as? String
@@ -144,7 +156,24 @@ class SmsTool(private val context: Context) : Tool {
             }
 
             val recipientRaw = call.arguments["recipient"] as? String
+            if (recipientRaw != null && isMessengerName(recipientRaw)) {
+                return ToolResult(
+                    requestId = call.requestId,
+                    toolId = definition.id,
+                    status = ToolResultStatus.AMBIGUOUS,
+                    message = "Это не SMS, сэр. Скажите: «напиши в телеграм Диме привет».",
+                )
+            }
             val resolved = recipientRaw?.let { ContactResolver.resolvePhone(context, it) }
+            // SmsManager принимает любую строку и молча «отправляет» в никуда: без контакта — только номер.
+            if (resolved == null && recipientRaw != null && recipientRaw.isNotBlank() && !looksLikeNumber(recipientRaw)) {
+                return ToolResult(
+                    requestId = call.requestId,
+                    toolId = definition.id,
+                    status = ToolResultStatus.AMBIGUOUS,
+                    message = "Не нашёл контакт «${recipientRaw.trim()}», сэр.",
+                )
+            }
             val recipient = resolved?.number ?: recipientRaw
             if (recipient.isNullOrBlank()) {
                 return ToolResult(

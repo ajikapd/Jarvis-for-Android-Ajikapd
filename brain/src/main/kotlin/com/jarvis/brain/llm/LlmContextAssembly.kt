@@ -22,6 +22,7 @@ class LlmContextAssembly(
     private val memory2: Memory2Store? = null,
     private val toolDiscovery: CatalogToolDiscovery? = null,
     private val phoneContext: () -> PhoneContext? = { null },
+    private val assistantName: () -> String = { "Джарвис" },
 ) {
 
     fun gatherInput(
@@ -33,10 +34,11 @@ class LlmContextAssembly(
         cloudMemoryAllowed: Boolean = true,
         chatProfile: String = "BALANCED",
         pendingContext: ConversationContext? = null,
+        includeMemory: Boolean = true,
     ): ContextBuildInput {
         val resolvedBudget = budgetFromProfile(chatProfile, budget)
-        val found = longTermMemory?.retrieve(userText, limit = 6).orEmpty()
-        val facts = if (com.jarvis.core.llm.MemoryContextRetriever.isAboutUser(userText)) {
+        val found = if (includeMemory) longTermMemory?.retrieve(userText, limit = 6).orEmpty() else emptyList()
+        val facts = if (includeMemory && com.jarvis.core.llm.MemoryContextRetriever.isAboutUser(userText)) {
             (found + longTermMemory?.all().orEmpty()).distinctBy { it.id }.take(ABOUT_USER_FACTS)
         } else {
             found
@@ -49,7 +51,7 @@ class LlmContextAssembly(
                 score = 0.3f,
             )
         }
-        val companion = companionRecall?.let { recall ->
+        val companion = companionRecall?.takeIf { includeMemory }?.let { recall ->
             val q = userText.trim()
             val fromSearch = if (q.length >= 3) recall.textSearch(q, limit = 6) else emptyList()
             val prefs = recall.preferences().take(4)
@@ -63,7 +65,7 @@ class LlmContextAssembly(
             }
         }.orEmpty()
 
-        val m2 = memory2?.searchRelevant(userText, limit = 4).orEmpty().map {
+        val m2 = memory2?.takeIf { includeMemory }?.searchRelevant(userText, limit = 4).orEmpty().map {
             MemorySnippet(text = it.text, source = "memory2", score = it.score)
         }
 
@@ -78,6 +80,7 @@ class LlmContextAssembly(
             kind = kind,
             budget = resolvedBudget,
             persona = persona,
+            assistantName = assistantName(),
             conversationLines = conversationLines,
             longTermMemorySnippets = lt,
             companionMemorySnippets = companion.filter {

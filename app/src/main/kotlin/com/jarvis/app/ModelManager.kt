@@ -38,7 +38,7 @@ class ModelManager(context: Context) {
     enum class State { MISSING, DOWNLOADING, READY, ERROR, CORRUPT }
 
     private val app = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + SafeCoroutines.handler("models"))
     private val jobs = ConcurrentHashMap<String, Job>()
     private val cancelFlags = ConcurrentHashMap<String, Boolean>()
 

@@ -1,5 +1,7 @@
 package com.jarvis.app.ui
 
+import com.jarvis.app.FreeCore
+
 import com.jarvis.core.routines.CommandBuilder as CB
 import android.content.Intent
 import android.text.InputType
@@ -24,6 +26,7 @@ import com.jarvis.core.startup.UiStyle
 import com.jarvis.app.VoiceController
 import com.jarvis.app.VoiceIdentity
 import com.jarvis.core.llm.CloudKeyValidator
+import com.jarvis.core.llm.KeyFormat
 import com.jarvis.onboarding.PermissionsHelper
 import com.jarvis.wakeword.VoicePrint
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +55,10 @@ class MoreScreen(host: JarvisActivity) : Screen(host) {
         add("Рутины", "Сценарии, рекомендации, дела", Ic.CLOCK) { host.show(JarvisActivity.ROUTINES) }
         Sections.ALL.take(6).forEach { s -> add(s.title, s.sub, s.icon) { host.openSection(s) } }
         add("Система", "Службы, нагрузка, состояние", Ic.CHART) { host.show(JarvisActivity.STATUS) }
-        Sections.ALL.drop(6).forEach { s -> add(s.title, s.sub, s.icon) { host.openSection(s) } }
+        Sections.ALL.drop(6).forEach { s ->
+            add(if (s.title == "Мои команды") "Цепочки и сценарии" else s.title, s.sub, s.icon) { host.openSection(s) }
+            if (s.title == "Мои команды") add("Чему я научился", "Личные названия, привычки и показ действий", Ic.BRAIN) { com.jarvis.app.FreeCommands.open(host, "learning") }
+        }
         body.addView(menu)
     }
 }
@@ -112,6 +118,25 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
             tag.setTextColor(if (has) skin.good else skin.muted)
         }
         val form = host.column(8).pad(10).apply { background = host.glassBg(skin); visibility = View.GONE }
+        // Итог проверки ключа: виден и после того, как форма свернулась.
+        val verdict = host.label("", 12.5f, skin.muted).apply { visibility = View.GONE; setPadding(host.dp(6), 0, host.dp(6), 0) }
+        val checkable = !provider.startsWith("custom_")
+        fun check(key: String?) {
+            val k = key?.takeIf { it.isNotBlank() } ?: store.getKey(provider)
+            if (k.isNullOrBlank()) { verdict.text = "Сначала вставьте ключ"; verdict.setTextColor(skin.muted); verdict.visibility = View.VISIBLE; return }
+            verdict.text = "Проверяю ключ…"
+            verdict.setTextColor(skin.muted)
+            verdict.visibility = View.VISIBLE
+            Thread({
+                val v = runCatching { com.jarvis.brain.cloud.CloudKeyCheck.check(provider, k, JarvisSettings.cloudBaseUrl(host)) }
+                    .getOrElse { com.jarvis.core.llm.KeyCheckVerdict.Verdict(false, "Не удалось проверить: ${it.message}") }
+                host.runOnUiThread {
+                    if (!verdict.isAttachedToWindow) return@runOnUiThread
+                    verdict.text = v.text
+                    verdict.setTextColor(if (v.ok) skin.good else skin.danger)
+                }
+            }, "key-check").start()
+        }
         val input = textField("Вставьте ключ", secret = true)
         form.addView(input, lp(h = host.dp(42)))
         val btns = host.rowLayout(10)
@@ -127,17 +152,31 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
             if (CloudKeyValidator.isStubKey(clean)) {
                 Toast.makeText(host, "Ключ не подходит", Toast.LENGTH_SHORT).show()
             } else {
-                store.setKey(provider, clean)
+                // Частая ошибка: ключ Groq вставили в строку Gemini или наоборот. Узнаём по началу.
+                val target = KeyFormat.providerOf(clean)?.takeIf { it != provider && provider in KeyFormat.CHAT } ?: provider
+                store.setKey(target, clean)
                 input.setText("")
-                BrainGraph.onCloudKeyChanged(provider)
+                BrainGraph.onCloudKeyChanged(target)
                 BrainGraph.invalidate()
+                if (target != provider) {
+                    Toast.makeText(host, "Это ключ ${KeyFormat.title(target)} — сохранил его туда", Toast.LENGTH_LONG).show()
+                }
+                if (!JarvisSettings.preferCloudLlm(host)) {
+                    Toast.makeText(host, "Ключ сохранён. Чтобы он работал, выберите маршрут «Гибрид» или «Облако»", Toast.LENGTH_LONG).show()
+                }
                 refresh()
                 form.visibility = View.GONE
+                // Сразу проверяем: «Сохранён» ещё не значит «работает».
+                if (checkable && target == provider) check(clean)
             }
         }, lp(0, host.dp(44), 1f))
         form.addView(btns)
+        if (checkable) {
+            form.addView(host.button("Проверить ключ", false) { check(CloudKeyValidator.sanitizeKey(input.text?.toString())) }, lp(h = host.dp(44)))
+        }
         box.addView(card(title, sub, trailing = tag) { form.visibility = if (form.visibility == View.GONE) View.VISIBLE else View.GONE })
         box.addView(form)
+        box.addView(verdict)
         refresh()
         return box
     }
@@ -189,50 +228,63 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
         val store = com.jarvis.app.PrefsCustomRoutines(host)
         val oldSteps = existing?.let { store.steps(it) }.orEmpty()
         var mode = if (existing == null) CB.Mode.CHAIN else CB.modeOf(oldSteps)
-        val pad = host.dp(20)
-        val form = android.widget.LinearLayout(host).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(pad, host.dp(8), pad, 0)
+        val form = host.column(12)
+        val trigger = textField("Например: поехали", value = existing.orEmpty()).apply {
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT
+            minHeight = host.dp(52)
+            setPadding(host.dp(14), host.dp(12), host.dp(14), host.dp(12))
         }
-        val trigger = android.widget.EditText(host).apply { hint = "Фраза, например: поехали"; setSingleLine(); setText(existing.orEmpty()) }
-        val body = android.widget.EditText(host).apply {
+        val body = textField("", value = if (existing == null) "" else CB.bodyOf(oldSteps)).apply {
             minLines = 4
             gravity = android.view.Gravity.TOP
-            setText(if (existing == null) "" else CB.bodyOf(oldSteps))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setPadding(host.dp(14), host.dp(12), host.dp(14), host.dp(12))
         }
-        val modes = android.widget.RadioGroup(host).apply { orientation = android.widget.RadioGroup.HORIZONTAL }
-        val chainBtn = android.widget.RadioButton(host).apply { text = "Цепочка команд"; id = android.view.View.generateViewId() }
-        val agentBtn = android.widget.RadioButton(host).apply { text = "Задание агенту"; id = android.view.View.generateViewId() }
-        modes.addView(chainBtn)
-        modes.addView(agentBtn)
-        val templates = android.widget.Button(host).apply { text = "Добавить готовый шаг" }
+        val modes = android.widget.RadioGroup(host).apply { orientation = android.widget.RadioGroup.VERTICAL }
+        fun option(title: String) = android.widget.RadioButton(host).apply {
+            text = title; id = View.generateViewId(); textSize = 14f
+            typeface = Fonts.body(host, 600); setTextColor(skin.text)
+            buttonTintList = android.content.res.ColorStateList.valueOf(skin.accent)
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minHeight = host.dp(52); setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(8))
+        }
+        val chainBtn = option("Цепочка команд")
+        val agentBtn = option("Задание агенту")
+        modes.addView(chainBtn, android.widget.RadioGroup.LayoutParams(-1, -2))
+        modes.addView(agentBtn, android.widget.RadioGroup.LayoutParams(-1, -2).apply {
+            topMargin = host.dp(10)
+        })
+        val templates = host.button("Добавить готовый шаг", false) {}.apply {
+            minHeight = host.dp(48); setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10))
+        }
         fun applyMode() {
             body.hint = if (mode == CB.Mode.CHAIN) "Каждый шаг с новой строки:\nвключи блютуз\nвключи музыку" else "Что сделать словами: открой Яндекс Go и вызови такси домой"
             templates.visibility = if (mode == CB.Mode.CHAIN) View.VISIBLE else View.GONE
+            listOf(chainBtn, agentBtn).forEach { it.background = host.glassBg(skin, 14, if (it.isChecked) alpha(skin.accent, .14f) else skin.glass, if (it.isChecked) alpha(skin.accent, .45f) else skin.line) }
         }
         modes.check(if (mode == CB.Mode.CHAIN) chainBtn.id else agentBtn.id)
         modes.setOnCheckedChangeListener { _, id -> mode = if (id == agentBtn.id) CB.Mode.AGENT else CB.Mode.CHAIN; applyMode() }
         templates.setOnClickListener {
-            android.app.AlertDialog.Builder(host).setTitle("Готовый шаг")
+            com.jarvis.app.FreeCommandDialog.Builder(host).setTitle("Готовый шаг").setIcon(Ic.BOLT)
                 .setItems(CB.TEMPLATES.toTypedArray()) { _, i ->
                     val cur = body.text.toString().trimEnd()
                     body.setText(if (cur.isEmpty()) CB.TEMPLATES[i] else cur + "\n" + CB.TEMPLATES[i])
                     body.setSelection(body.text.length)
-                }.show()
+                }.setNegativeButton("Отмена", null).show()
         }
         applyMode()
+        form.addView(host.label("Фраза запуска", 12f, skin.muted, Fonts.body(host, 600)))
         form.addView(trigger)
         form.addView(modes)
         form.addView(body)
         form.addView(templates)
-        val hintView = android.widget.TextView(host).apply {
-            text = "Агент работает в приложениях сам: нужен доступ «Специальные возможности». Отправку и оплату он переспросит."
-            textSize = 12f
-            setPadding(0, host.dp(8), 0, 0)
-        }
+        val hintView = note("Для работы агента включите службу Jarvis в специальных возможностях. Важные действия потребуют подтверждения.")
         form.addView(hintView)
         fun save(): String? {
-            val reserved = com.jarvis.core.nlp.Routines.builtInNames.map { CB.key(it) }.toSet() - setOfNotNull(existing?.let { CB.key(it) })
+            val reserved = (com.jarvis.core.nlp.Routines.builtInNames.map { CB.key(it) }.toSet() +
+                com.jarvis.app.PrefsReadyRoutines(host).aliases().keys +
+                setOf("учиться", "учеба", "в дорогу", "я собираюсь учиться", "я собираюсь в дорогу")) - setOfNotNull(existing?.let { CB.key(it) })
             return when (val r = CB.build(trigger.text.toString(), mode, body.text.toString(), reserved)) {
                 is CB.Result.Error -> { android.widget.Toast.makeText(host, r.message, android.widget.Toast.LENGTH_LONG).show(); null }
                 is CB.Result.Ok -> {
@@ -242,9 +294,10 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
                 }
             }
         }
-        val dialog = android.app.AlertDialog.Builder(host)
+        val dialog = com.jarvis.app.FreeCommandDialog.Builder(host)
             .setTitle(if (existing == null) "Новая команда" else "Команда «$existing»")
-            .setView(android.widget.ScrollView(host).apply { addView(form) })
+            .setIcon(Ic.BOLT).setSubtitle("Своя фраза и действия по порядку")
+            .setView(form)
             .setPositiveButton("Сохранить", null)
             .setNeutralButton("Проверить", null)
             .setNegativeButton(if (existing == null) "Отмена" else "Удалить", null)
@@ -282,13 +335,13 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
             box.removeAllViews()
             val chosen = com.jarvis.app.VoiceCatalog.selectedId(host)
             com.jarvis.app.VoiceCatalog.ALL.forEach { v ->
-                val ready = com.jarvis.app.VoiceCatalog.isReady(host, v) || v.downloadId == null
+                val ready = com.jarvis.app.VoiceCatalog.isReady(host, v) || v.id in setOf("jarvis", "cinema")
                 val st = v.downloadId?.let { mgr.status(it) }
                 val tag = when {
                     v.id == chosen -> host.label("Выбран", 12f, skin.good)
                     st?.state == ModelManager.State.DOWNLOADING -> host.label("${(st.progress * 100).toInt()}%", 12f, skin.accent)
                     ready -> host.label("Выбрать", 12f, skin.accent)
-                    else -> host.label("Скачать", 12f, skin.onAccent, Fonts.body(host, 700)).apply {
+                    else -> host.label(if (v.coreVoice != null) "Нет модели" else "Скачать", 12f, skin.onAccent, Fonts.body(host, 700)).apply {
                         background = host.glassBg(skin, 14, skin.accent, skin.accent)
                         setPadding(host.dp(12), host.dp(6), host.dp(12), host.dp(6))
                     }
@@ -296,7 +349,10 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
                 box.addView(card(v.title, v.about, trailing = tag) {
                     when {
                         ready -> {
-                            com.jarvis.app.VoiceCatalog.select(host, v.id)
+                            if (!com.jarvis.app.VoiceCatalog.select(host, v.id)) {
+                                Toast.makeText(host, "Не удалось выбрать голос", Toast.LENGTH_SHORT).show()
+                                return@card
+                            }
                             render()
                             com.jarvis.app.VoiceController.reloadVoice {
                                 // У голоса «из фильма» пробная фраза начинается с его записи.
@@ -384,8 +440,59 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
         })
     }
 
+    /**
+     * Слух из ядра: образец голоса записывает само ядро — 5 раз «Джарвис» (звук у ядра, отдельная
+     * модель Free тут не нужна). Затем «Только мой голос» включает проверку в ядре.
+     */
+    private fun coreVoiceLock(): View {
+        val box = host.column(10)
+        lateinit var render: () -> Unit
+        render = render@{
+            box.removeAllViews()
+            val e = FreeCore.enroll
+            when {
+                e.recording -> {
+                    box.addView(card("Скажите «${JarvisSettings.wakeWord(host)}» — ${e.got} из ${e.need}", "Как обычно, с паузой между словами. Не закрывайте экран."))
+                }
+                !FreeCore.enrolled(host) -> {
+                    val sub = when {
+                        e.timeout -> "Не набралось (${e.got} из ${e.need}). Попробуйте ещё раз, когда рядом тихо."
+                        !FreeCore.running() -> "Сначала включите ассистента — нажмите на ядро."
+                        else -> "Нажмите и 5 раз скажите «${JarvisSettings.wakeWord(host)}». Потом чужой голос не разбудит ассистента."
+                    }
+                    box.addView(card("Записать образец голоса", sub) {
+                        if (!FreeCore.startEnroll(5)) {
+                            android.widget.Toast.makeText(host, "Сначала включите ассистента", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        render()
+                    })
+                }
+                else -> {
+                    if (e.done) box.addView(note("Образец записан, сэр."))
+                    box.addView(toggle("Только мой голос", "Чужой голос не разбудит Джарвиса и не отдаст команду", JarvisSettings.voiceLock(host)) {
+                        JarvisSettings.setVoiceLock(host, it)
+                        FreeCore.voiceLock(it)
+                    })
+                    box.addView(card("Записать голос заново", "Предыдущий образец будет заменён") {
+                        FreeCore.clearVoice()
+                        FreeCore.startEnroll(5)
+                        render()
+                    })
+                }
+            }
+        }
+        render()
+        FreeCore.onEnroll = { host.runOnUiThread { if (box.isAttachedToWindow) render() } }
+        box.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) { FreeCore.onEnroll = null }
+        })
+        return box
+    }
+
     /** Запись образца голоса и включение режима «Только мой голос». */
     fun voiceLock(): View {
+        if (JarvisSettings.coreHearing(host) && FreeCore.available(host)) return coreVoiceLock()
         val box = host.column(10)
         val mgr = ModelManager.get(host)
         val samples = ArrayList<FloatArray>()
@@ -532,7 +639,7 @@ class SectionScreen(host: JarvisActivity) : Screen(host) {
                     }
                 }, lp(host.dp(24), host.dp(24)))
                 addView(host.label(s.title, 10.5f, this@SectionScreen.skin.text, gravity = Gravity.CENTER, lines = 1).apply { setPadding(0, host.dp(6), 0, 0) })
-                tap { Skins.set(host, s.id); host.recreate() }
+                tap { Skins.set(host, s); host.recreate() }
             }
             row.addView(box, lp(0, -2, 1f))
         }
@@ -549,14 +656,18 @@ object Sections {
     private val PROFILE_LABELS = listOf("Быстро", "Баланс", "Качество")
     private val ROUTER_MODES = listOf("HYBRID", "LOCAL", "CLOUD")
 
-    val ALL = listOf(
+    val ALL: List<MoreSection> = listOf(
         MoreSection("Голос и слух", "Слово активации, распознавание, синтез", Ic.MIC) { b ->
             val c = app
+            b.addView(link("Имя ассистента", JarvisSettings.assistantName(c)) {
+                c.openSection(Sections.ALL.first { it.title == "Характер и ответы" })
+            })
             b.addView(head("Слово активации"))
-            b.addView(toggle("Слово «Джарвис»", "Команда начинается с обращения", JarvisSettings.wakeEnabled(c)) { JarvisSettings.setWakeEnabled(c, it); restartVoice() })
+            b.addView(toggle("Активация словом", "Команда начинается с сохранённого обращения", JarvisSettings.wakeEnabled(c)) { JarvisSettings.setWakeEnabled(c, it); restartVoice() })
+            b.addView(wakeWordEditor())
             b.addView(options("Чувствительность", listOf("Низкая", "Средняя", "Высокая"), JarvisSettings.wakeSensitivity(c)) { JarvisSettings.setWakeSensitivity(c, it); restartVoice() })
             b.addView(voiceLock())
-            b.addView(head("Голос Джарвиса"))
+            b.addView(head("Голос ассистента"))
             b.addView(voicePicker())
             b.addView(head("Звук"))
             b.addView(toggle("Сигнал активации", "Короткий «бип», когда Джарвис услышал своё имя", JarvisSettings.wakeChime(c)) { JarvisSettings.setWakeChime(c, it) })
@@ -572,12 +683,14 @@ object Sections {
             b.addView(keyRow("Ключ распознавания", "Для своего сервера", "custom_asr"))
             b.addView(head("Синтез речи"))
             b.addView(options("Режим", MODE_LABELS, ASR_MODES.indexOf(JarvisSettings.ttsMode(c))) { JarvisSettings.setTtsMode(c, ASR_MODES[it]); BrainGraph.invalidate() })
-            b.addView(note("Голос Джарвиса, Dmitri запасной"))
+            b.addView(note("Апрель и Сова работают без интернета. Ксения использует Silero на вашем сервере, при его недоступности — Сову."))
             b.addView(urlField("Адрес облачного синтеза", JarvisSettings.ttsCloudBaseUrl(c)) { JarvisSettings.setTtsCloudBaseUrl(c, it) })
             b.addView(keyRow("Ключ синтеза", "Для своего сервера", "custom_tts"))
         },
         MoreSection("Характер и ответы", "Личность, скорость, уверенность", Ic.FACE) { b ->
             val c = app
+            b.addView(head("Имя ассистента"))
+            b.addView(assistantNameEditor())
             b.addView(head("Личность"))
             b.addView(options("", PERSONA_LABELS, JarvisSettings.PERSONAS.indexOf(JarvisSettings.persona(c))) { JarvisSettings.setPersona(c, JarvisSettings.PERSONAS[it]); BrainGraph.invalidate() })
             b.addView(note("Джарвис: дворецкий, обращение «сэр»"))
@@ -600,7 +713,7 @@ object Sections {
             b.addView(keyRow("Groq", "Основная быстрая модель", "groq"))
             b.addView(keyRow("Gemini", "Запасная цепочка", "gemini"))
             b.addView(keyRow("GigaChat", "Бесплатно и без VPN, ключ через Сбер ID", "gigachat"))
-            b.addView(keyRow("SafeV · Nemotron", "nemotron-3-5-lightning · api.safev.ru", "safev"))
+            b.addView(keyRow("LimuAI", "limu-ai-1.0 · api.safev.ru", "safev"))
             b.addView(note("GigaChat: developers.sber.ru → войти по Сбер ID → создать проект GigaChat API → «Настройки API» → «Получить ключ». Вставьте Authorization key."))
             b.addView(urlField("Адрес своего сервера", JarvisSettings.cloudBaseUrl(c)) { JarvisSettings.setCloudBaseUrl(c, it) })
             b.addView(keyRow("Свой сервер", "Совместимый с OpenAI", "custom"))
@@ -706,14 +819,11 @@ object Sections {
                 })
             }
             b.addView(link("Добавить синоним", "Выберите приложение и слово для него") {
-                val apps = launcher.launcherApps().sortedBy { it.second.lowercase() }
-                android.app.AlertDialog.Builder(c)
-                    .setTitle("Какое приложение?")
-                    .setItems(apps.map { it.second }.toTypedArray()) { _, which ->
-                        val (pkg, label) = apps[which]
-                        val input = android.widget.EditText(c).apply { hint = "Например: телега"; setSingleLine() }
-                        android.app.AlertDialog.Builder(c)
+                com.jarvis.app.InstalledAppPicker.show(c, "Какое приложение?") { pkg, label ->
+                        val input = textField("Например: телега").apply { setSingleLine(); minHeight = c.dp(52); inputType = InputType.TYPE_CLASS_TEXT }
+                        com.jarvis.app.FreeCommandDialog.Builder(c)
                             .setTitle("Синоним для «$label»")
+                            .setIcon(Ic.CHAT)
                             .setView(input)
                             .setPositiveButton("Сохранить") { _, _ ->
                                 aliases.add(input.text.toString(), pkg)
@@ -721,12 +831,13 @@ object Sections {
                             }
                             .setNegativeButton("Отмена", null)
                             .show()
-                    }
-                    .show()
+                }
             })
         },
         MoreSection("Помощь и диагностика", "Гид, консоль, разработка", Ic.HELP) { b ->
             val c = app
+            b.addView(head("О приложении"))
+            b.addView(link("Версия и обновления", "Проверить новую версию Free") { com.jarvis.app.updates.UpdateUi.about(c) })
             b.addView(head("Помощь"))
             b.addView(link("Как пользоваться", "Короткий гид") { c.startActivity(Intent(c, UsageGuideActivity::class.java)) })
             b.addView(link("Отправить отчёт об ошибке", "Если что-то вылетает или не работает") {

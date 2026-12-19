@@ -43,6 +43,18 @@
             android:layout_marginTop="4dp" />
 
         <TextView
+            android:id="@+id/btnReadyRoutines"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="64dp"
+            android:padding="14dp"
+            android:text="Я собираюсь…\nУчёба, навигатор и свои голосовые названия"
+            android:textColor="@color/jarvis_cyan"
+            android:textSize="14sp"
+            android:background="@drawable/bg_hud_panel"
+            android:layout_marginTop="14dp" />
+
+        <TextView
             android:id="@+id/btnCreateRoutine"
             android:layout_width="match_parent"
             android:layout_height="48dp"

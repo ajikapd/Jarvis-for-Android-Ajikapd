@@ -91,7 +91,7 @@ class PremiumHomeScreen(host: JarvisActivity) : Screen(host) {
                 intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.parseColor("#C9CFD9"), android.graphics.Color.parseColor("#7D8592"), android.graphics.Color.parseColor("#E8ECF2")),
                 floatArrayOf(0f, .45f, .55f, 1f), android.graphics.Shader.TileMode.CLAMP)
         })
-        row.addView(host.monoLabel("v0.1", 9f, skin.accent).apply { setPadding(0, 0, 0, host.dp(8)) })
+        row.addView(host.monoLabel("v" + com.jarvis.app.BuildConfig.VERSION_NAME.substringBefore('-'), 9f, skin.accent).apply { setPadding(0, 0, 0, host.dp(8)) })
         row.addView(View(host), lp(0, 1, 1f))
         val p = host.rowLayout(7).pad(11, 6).apply {
             background = host.glassBg(skin, 20)
@@ -132,7 +132,7 @@ class PremiumHomeScreen(host: JarvisActivity) : Screen(host) {
             row.addView(box, lp(0, -1, 1f))
         }
         tile("01", Ic.BOLT, "Быстрые действия", JarvisActivity.SKILLS)
-        tile("02", Ic.CLOCK, "Рутины", JarvisActivity.ROUTINES)
+        tile("02", Ic.CLOCK, "Я собираюсь…", JarvisActivity.ROUTINES)
         tile("03", Ic.CHART, "Статус системы", JarvisActivity.STATUS)
         tile("04", Ic.GLOBE, "Анализ ситуации", JarvisActivity.SCAN)
         return row
@@ -177,7 +177,7 @@ class PremiumHomeScreen(host: JarvisActivity) : Screen(host) {
         tl.text = rows("СЕТЬ" to Device.network(host), "ЗАРЯД" to "${Device.battery(host)}%", "ТЕМП." to "${Device.temperature(host)}°")
         tr.text = rows("CPU" to "${Device.cpuPercent()}%", "RAM" to "${Device.ramPercent(host)}%", "ДИСК" to "${Device.freeStorageGb()} ГБ")
         bl.text = weather?.let { rows("ПОГОДА" to it.first) } ?: rows("ПОГОДА" to "—")
-        br.text = rows("LIVE" to "БЕЗ СЛОВА", "WAKE" to "«ДЖАРВИС»")
+        br.text = rows("LIVE" to "БЕЗ СЛОВА", "WAKE" to "«${com.jarvis.app.JarvisSettings.wakeWord(host).uppercase()}»")
     }
 
     private fun rows(vararg items: Pair<String, String>): CharSequence {
@@ -203,7 +203,7 @@ class PremiumHomeScreen(host: JarvisActivity) : Screen(host) {
             AssistantState.THINKING -> STEPS.getOrElse(host.answerStep) { STEPS[1] }
             AssistantState.EXECUTING -> "Выполняю действие"
             AssistantState.SPEAKING -> host.lastResponse.ifBlank { "Говорю" }
-            else -> "Скажите «Джарвис» или нажмите на микрофон"
+            else -> if (com.jarvis.tools.DurableTimer.remaining(host) > 0) "Спросите: «Сколько осталось?»" else "Скажите: «${com.jarvis.app.JarvisSettings.wakeWord(host)}, запиши команду Репетиция»"
         }
         if (state != AssistantState.LISTENING) return text
         // Мигающий курсор, пока он слушает.

@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -64,9 +66,17 @@ class LauncherTool(private val context: Context) : Tool {
     }
 
     private fun openApp(requestId: String, queryRaw: String?): ToolResult {
-        val query = queryRaw?.lowercase()?.trim()?.takeUnless { it in OPEN_VERBS }
+        val query = queryRaw?.lowercase()?.trim()
+            ?.removePrefix("в ")?.removePrefix("во ")?.removePrefix("на ")
+            ?.takeUnless { it in OPEN_VERBS }
         if (query.isNullOrBlank()) {
             return ToolResult(requestId, definition.id, ToolResultStatus.AMBIGUOUS, "Что открыть, сэр?")
+        }
+        settingsSection(query)?.let { (action, name) ->
+            return runCatching {
+                context.launchActivity(Intent(action))
+                ToolResult(requestId, definition.id, ToolResultStatus.SUCCESS, "Готово.")
+            }.getOrElse { ToolResult(requestId, definition.id, ToolResultStatus.FAILED, "Не удалось открыть настройки: $name.") }
         }
         return try {
             val pm = context.packageManager
@@ -76,18 +86,32 @@ class LauncherTool(private val context: Context) : Tool {
             } else {
                 val pkg = intent.component?.packageName ?: "приложение"
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                // Дождаться появления пакета в a11y-дереве (HyperOS race)
+                // Из фона окно открывает служба спец. возможностей (ей это разрешено), иначе — само приложение.
+                if (!ScreenController.startActivity(Intent(intent))) context.startActivity(intent)
                 if (ScreenController.isAvailable()) {
-                    coordinator.waitForPackage(pkg, timeoutMs = 3_500L)
+                    // Дождаться появления пакета на экране (HyperOS race); не появился — ещё раз напрямую.
+                    if (!coordinator.waitForPackage(pkg, timeoutMs = 3_500L).success &&
+                        ScreenController.activePackageName() != pkg
+                    ) {
+                        runCatching { context.startActivity(intent) }
+                        if (!coordinator.waitForPackage(pkg, timeoutMs = 2_000L).success &&
+                            ScreenController.activePackageName() != pkg
+                        ) {
+                            return ToolResult(requestId, definition.id, ToolResultStatus.FAILED, blockedHint())
+                        }
+                    }
                 } else {
                     Thread.sleep(800)
+                    // Без спец. возможностей проверить нечем; про известный запрет Xiaomi — честно.
+                    if (!com.jarvis.onboarding.PermissionsHelper.canStartFromBackground(context) && !appInForeground()) {
+                        return ToolResult(requestId, definition.id, ToolResultStatus.FAILED, blockedHint())
+                    }
                 }
                 ToolResult(
                     requestId,
                     definition.id,
                     ToolResultStatus.SUCCESS,
-                    "Открыл.",
+                    "Готово.",
                     mapOf("app" to pkg),
                 )
             }
@@ -95,6 +119,47 @@ class LauncherTool(private val context: Context) : Tool {
             ToolResult(requestId, definition.id, ToolResultStatus.FAILED, t.message)
         }
     }
+
+    /** «настройки батареи», «настройки звука»… — сразу нужный раздел системных настроек. */
+    private fun settingsSection(query: String): Pair<String, String>? {
+        // «настройки звука», «покажи мне настройки батареи»
+        if (!query.contains("настройк")) return null
+        val rest = query.substringAfter("настройк").substringAfter(' ', "")
+        return when {
+            rest.isBlank() -> null
+            rest.contains("батар") || rest.contains("аккумулят") || rest.contains("заряд") -> Intent.ACTION_POWER_USAGE_SUMMARY to "батарея"
+            rest.contains("звук") || rest.contains("громкост") -> android.provider.Settings.ACTION_SOUND_SETTINGS to "звук"
+            rest.contains("экран") || rest.contains("дисплей") || rest.contains("яркост") -> android.provider.Settings.ACTION_DISPLAY_SETTINGS to "экран"
+            rest.contains("памят") || rest.contains("хранилищ") -> android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS to "память"
+            rest.contains("приложен") -> android.provider.Settings.ACTION_APPLICATION_SETTINGS to "приложения"
+            rest.contains("геолокац") || rest.contains("местополож") || rest.contains("gps") -> android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS to "местоположение"
+            rest.contains("вайфа") || rest.contains("wi") || rest.contains("вай-фа") -> android.provider.Settings.ACTION_WIFI_SETTINGS to "Wi-Fi"
+            rest.contains("блют") || rest.contains("bluetooth") -> android.provider.Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth"
+            rest.contains("безопасн") -> android.provider.Settings.ACTION_SECURITY_SETTINGS to "безопасность"
+            rest.contains("язык") -> android.provider.Settings.ACTION_LOCALE_SETTINGS to "язык"
+            rest.contains("дат") || rest.contains("врем") -> android.provider.Settings.ACTION_DATE_SETTINGS to "дата и время"
+            rest.contains("спец") -> android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS to "спец. возможности"
+            else -> null
+        }
+    }
+
+    /** Окно Джарвиса сейчас на экране (тогда запрет «окон из фона» не мешает). */
+    private fun appInForeground(): Boolean = runCatching {
+        val am = context.getSystemService(android.app.ActivityManager::class.java)
+        am.runningAppProcesses?.any {
+            it.pid == android.os.Process.myPid() &&
+                it.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        } == true
+    }.getOrDefault(true)
+
+    private fun blockedHint(): String =
+        if (com.jarvis.onboarding.PermissionsHelper.isXiaomi()) {
+            "Не получилось открыть, сэр: Xiaomi не даёт мне открывать окна из фона. " +
+                "Разрешите «Отображать всплывающие окна в фоне»: Настройки → Приложения → Jarvis → Другие разрешения."
+        } else {
+            "Не получилось открыть, сэр: система не дала открыть окно из фона. " +
+                "Включите Джарвису «Поверх других приложений» или спец. возможности."
+        }
 
     private fun listApps(requestId: String): ToolResult {
         val pm = context.packageManager
@@ -178,6 +243,30 @@ class LauncherTool(private val context: Context) : Tool {
      * (сначала точное, потом по звучанию: «ватсапп бизнес» → WhatsApp Business).
      */
     fun resolvePackage(query: String): String? {
+        resolveExact(query)?.let { return it }
+        // «открой ютуб музыку» → «youtube музыка»: названия приложений — в именительном падеже.
+        val nominative = AppNameCase.nominative(query)
+        if (nominative != query) resolveExact(nominative)?.let { return it }
+        return null
+    }
+
+    /** Обучение не превращает лучший нечёткий вариант в осознанный выбор человека. */
+    fun learningCandidates(query: String): List<Pair<String, String>> {
+        fun key(s: String) = s.lowercase().replace('ё', 'е').trim().replace(Regex("\\s+"), " ")
+        val q = key(query)
+        if (q.isBlank()) return emptyList()
+        val forms = setOf(q, key(AppNameCase.nominative(q)))
+        val apps = launcherApps()
+        if (context.packageManager.getLaunchIntentForPackage(query) != null) {
+            return listOf(query to (apps.firstOrNull { it.first == query }?.second ?: query))
+        }
+        val exact = apps.filter { key(it.second) in forms }
+        if (exact.isNotEmpty()) return exact.distinctBy { it.first }
+        val families = com.jarvis.core.common.AppFamilies.packagesFor(q).toSet()
+        return apps.filter { it.first in families }.distinctBy { it.first }
+    }
+
+    private fun resolveExact(query: String): String? {
         val pm = context.packageManager
         if (runCatching { pm.getLaunchIntentForPackage(query) }.getOrNull() != null) return query
         AppAliases(context).resolve(query)?.let { pkg ->
@@ -209,17 +298,13 @@ class LauncherTool(private val context: Context) : Tool {
 
     private fun findByLabel(query: String): Intent? = runCatching {
         val pm = context.packageManager
-        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val appName = query.replaceFirstChar { it.uppercase() }
         val q = normalizeName(query)
 
-        pm.queryIntentActivities(main, 0)
+        // Из кэша: loadLabel() по всем приложениям на каждую команду — секунды на телефоне с сотней приложений.
+        launcherApps()
             .asSequence()
-            .map { info ->
-                val pkg = info.activityInfo.packageName
-                val label = info.loadLabel(pm)?.toString() ?: ""
-                Triple(pkg, label, normalizeName(label))
-            }
+            .map { (pkg, label) -> Triple(pkg, label, normalizeName(label)) }
             .map { (pkg, label, norm) ->
                 val score = matchScore(query, appName, q, label, norm)
                 Triple(pkg, label, score)

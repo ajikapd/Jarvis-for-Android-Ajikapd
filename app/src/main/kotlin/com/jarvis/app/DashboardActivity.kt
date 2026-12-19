@@ -241,7 +241,12 @@ class DashboardActivity : AppCompatActivity() {
         super.onResume()
         VoiceController.hideOverlay()
         OverlayOrbService.hide(this)
-        if (::screenContainer.isInitialized) tickShellClock()
+        if (::screenContainer.isInitialized) {
+            tickShellClock()
+            if (currentScreenIndex == TAB_ASSISTANT) {
+                screenContainer.findViewById<LinearLayout>(R.id.assistantThread)?.let(::renderAssistantThread)
+            }
+        }
     }
 
     override fun onPause() {
@@ -548,12 +553,7 @@ class DashboardActivity : AppCompatActivity() {
             if (Settings.canDrawOverlays(this)) {
                 OverlayOrbService.show(this)
             } else {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        android.net.Uri.parse("package:$packageName"),
-                    ),
-                )
+                com.jarvis.onboarding.PermissionsHelper.openOverlaySettings(this)
             }
         }
     }
@@ -743,6 +743,7 @@ class DashboardActivity : AppCompatActivity() {
                 }
             })
             container.addView(brief)
+            addReadyRoutineResult(container)
             return
         }
         bubbles.forEach { b ->
@@ -813,10 +814,48 @@ class DashboardActivity : AppCompatActivity() {
             )
             container.addView(card)
         }
+        addReadyRoutineResult(container)
         screenContainer.findViewById<android.widget.ScrollView>(R.id.assistantThreadScroll)?.post {
             screenContainer.findViewById<android.widget.ScrollView>(R.id.assistantThreadScroll)
                 ?.fullScroll(View.FOCUS_DOWN)
         }
+    }
+
+    private fun addReadyRoutineResult(container: LinearLayout) {
+        val result = ReadyRoutineResults.all().lastOrNull() ?: return
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@DashboardActivity, R.drawable.bg_hud_panel)
+            setPadding(dp2px(12), dp2px(12), dp2px(12), dp2px(12))
+        }
+        card.addView(TextView(this).apply {
+            text = "Последний сценарий · ${result.title}"
+            textSize = 14f
+            setTextColor(ContextCompat.getColor(this@DashboardActivity, R.color.jarvis_text))
+        })
+        result.steps.forEach { step ->
+            val mark = when (step.status) {
+                com.jarvis.core.routines.ReadyStepStatus.SUCCESS -> "✓"
+                com.jarvis.core.routines.ReadyStepStatus.FAILED -> "✕"
+                com.jarvis.core.routines.ReadyStepStatus.SKIPPED -> "—"
+                com.jarvis.core.routines.ReadyStepStatus.RUNNING -> "◌"
+                else -> "○"
+            }
+            card.addView(TextView(this).apply {
+                text = "$mark ${step.title}\n${step.detail.ifBlank { if (step.status == com.jarvis.core.routines.ReadyStepStatus.RUNNING) "Выполняю…" else "Ожидает" }}"
+                textSize = 12f
+                setPadding(0, dp2px(8), 0, 0)
+                setTextColor(ContextCompat.getColor(this@DashboardActivity, R.color.jarvis_text))
+            })
+        }
+        FreeCommands.learningSummary.takeIf { it.isNotBlank() }?.let { summary ->
+            card.addView(TextView(this).apply {
+                text = summary
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(this@DashboardActivity, R.color.jarvis_text))
+            })
+        }
+        container.addView(card)
     }
 
     private var cpuPrevMs = 0L
@@ -1178,6 +1217,7 @@ class DashboardActivity : AppCompatActivity() {
     }
 
     private fun setupControlCenter(screen: View) {
+        screen.findViewById<View>(R.id.btnAboutUpdates)?.setOnClickListener { com.jarvis.app.updates.UpdateUi.about(this) }
         screen.findViewById<View>(R.id.tileMemory)?.setOnClickListener { openControlSecondary("memory") }
         screen.findViewById<View>(R.id.tileCommands)?.setOnClickListener { openControlSecondary("commands") }
         screen.findViewById<View>(R.id.tileAutomations)?.setOnClickListener { openControlSecondary("automations") }
@@ -1199,6 +1239,7 @@ class DashboardActivity : AppCompatActivity() {
             startActivity(CrashReports.shareIntent(this))
         }
         screen.findViewById<TextView>(R.id.btnMyCommands)?.setOnClickListener { openModernSection("Мои команды") }
+        screen.findViewById<TextView>(R.id.btnLearning)?.setOnClickListener { FreeCommands.open(this, "learning") }
         screen.findViewById<TextView>(R.id.btnAppSynonyms)?.setOnClickListener { openModernSection("Приложения") }
         screen.findViewById<TextView>(R.id.btnVoicePick)?.setOnClickListener { openModernSection("Голос и слух") }
 
@@ -1319,6 +1360,9 @@ class DashboardActivity : AppCompatActivity() {
 
     private fun setupAutomationsScreen(screen: View) {
         screen.findViewById<TextView>(R.id.btnBackToControl)?.visibility = View.GONE
+        screen.findViewById<TextView>(R.id.btnReadyRoutines)?.setOnClickListener {
+            FreeCommands.open(this)
+        }
         val container = screen.findViewById<LinearLayout>(R.id.routinesContainer) ?: return
         val preview = screen.findViewById<TextView>(R.id.routinePreview)
 
@@ -2029,6 +2073,11 @@ class DashboardActivity : AppCompatActivity() {
                     )
                 }
             }
+            is AssistantEvent.ReadyRoutineUpdated -> Unit
+            is AssistantEvent.PersonalCommandsChanged -> Unit
+            is AssistantEvent.FollowUpWindow -> {
+                latestResponse = if (event.untilElapsed > android.os.SystemClock.elapsedRealtime()) "Можно говорить без «Джарвис»: ${event.hint}" else latestResponse
+            }
             AssistantEvent.WakeDetected -> {
                 latestResponse = "Слушаю команду…"
                 ActivityFeed.push("Wake", "Вейк-ворд обнаружен", ActivityFeed.Item.Kind.VOICE)
@@ -2192,12 +2241,7 @@ class DashboardActivity : AppCompatActivity() {
                 background = ContextCompat.getDrawable(this@DashboardActivity, R.drawable.bg_hud_panel)
                 setPadding(dp2px(8), dp2px(8), dp2px(8), dp2px(8))
                 setOnClickListener {
-                    startActivity(
-                        Intent(
-                            android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                            android.net.Uri.parse("package:$packageName"),
-                        ),
-                    )
+                    com.jarvis.onboarding.PermissionsHelper.openWriteSettings(this@DashboardActivity)
                 }
             })
         }
@@ -2548,6 +2592,7 @@ class DashboardActivity : AppCompatActivity() {
             startActivity(CrashReports.shareIntent(this))
         }
         screen.findViewById<TextView>(R.id.btnMyCommands)?.setOnClickListener { openModernSection("Мои команды") }
+        screen.findViewById<TextView>(R.id.btnLearning)?.setOnClickListener { FreeCommands.open(this, "learning") }
         screen.findViewById<TextView>(R.id.btnAppSynonyms)?.setOnClickListener { openModernSection("Приложения") }
         screen.findViewById<TextView>(R.id.btnVoicePick)?.setOnClickListener { openModernSection("Голос и слух") }
 

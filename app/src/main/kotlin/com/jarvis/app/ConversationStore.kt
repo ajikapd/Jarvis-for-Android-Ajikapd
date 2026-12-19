@@ -42,7 +42,7 @@ object ConversationStore {
                 role = Bubble.Role.USER,
                 text = clean,
                 atMs = System.currentTimeMillis(),
-                dbId = ConversationJournal.appendUser(clean),
+                dbId = ConversationJournal.appendUiUser(clean),
             ),
         )
         trim()
@@ -59,7 +59,7 @@ object ConversationStore {
                 atMs = System.currentTimeMillis(),
                 badge = badge,
                 plan = plan,
-                dbId = ConversationJournal.appendAssistant(clean),
+                dbId = ConversationJournal.appendUiAssistant(clean),
             ),
         )
         trim()

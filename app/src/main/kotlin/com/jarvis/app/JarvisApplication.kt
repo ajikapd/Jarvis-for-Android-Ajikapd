@@ -15,27 +15,32 @@ import com.jarvis.core.storage.RetentionPolicy
 class JarvisApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.jarvis.app.updates.UpdateUi.install(this)
         // Первым делом: вылеты дальше по запуску тоже попадут в отчёт.
         CrashReports.install(this)
+        SafeCoroutines.install(this)
         MainThreadWatchdog.start(this)
         NativeGuard.checkAfterStart(this)
         JarvisSettings.applyVoiceOutput(this)
         SecureKeyMigration.migrate(this)
         // Значок на рабочем столе — в стиле выбранного интерфейса (после обновления тоже).
-        AppIcon.apply(this, UiMode.style(this))
+        AppIcon.install(this)
+        AppIcon.applyLater(UiMode.style(this))
         SystemStateObserver.ensureStarted(this)
         UsageStatsObserver.ensureStarted(this)
         EventRoutineRunner(this).start()
-        CompanionMemory.get(this).expireNow()
 
         // Постоянная память: журнал диалога, чистка старых записей,
         // восстановление пузырей UI (в фоне — главный поток не ждёт SQLite).
         ConversationJournal.install(this)
-        ConversationJournal.expire()
         restoreUiHistory()
 
         // Список приложений с названиями — в фоне, чтобы «открой …» не вешал окно.
         com.jarvis.tools.LauncherTool.warmUp(this)
+        Thread({ runCatching { com.jarvis.tools.DurableTimer.rearm(this) }
+            .onFailure { Log.w("Jarvis.Timer", "restore failed: ${it.message}") }
+            runCatching { FreeCommands.refreshResult(this) }.onFailure { Log.w("Jarvis.Commands", "restore failed: ${it.message}") }
+        }, "timer-restore").start()
 
         // Ранний mmap chat-модели в RAM — к моменту первой фразы веса уже горячие.
         BrainGraph.preloadChatModel(this)
@@ -43,6 +48,16 @@ class JarvisApplication : Application() {
 
     private fun restoreUiHistory() {
         Thread({
+            // Чистка старых записей SQLite — в фоне: если процесс поднят службой голоса, главный поток
+            // должен успеть до startForeground() на медленных телефонах.
+            runCatching { CompanionMemory.get(this).expireNow() }
+                .onFailure { Log.w("Jarvis.Memory", "expire failed: ${it.message}") }
+            runCatching { ConversationJournal.expire() }
+                .onFailure { Log.w("Jarvis.ChatHistory", "expire failed: ${it.message}") }
+            runCatching { CompanionMemory.get(this).expireNow() }
+                .onFailure { Log.w("Jarvis.Memory", "expire failed: ${it.message}") }
+            runCatching { ConversationJournal.expire() }
+                .onFailure { Log.w("Jarvis.ChatHistory", "expire failed: ${it.message}") }
             val startedAt = System.currentTimeMillis()
             runCatching {
                 val entries = ConversationJournal.recent(

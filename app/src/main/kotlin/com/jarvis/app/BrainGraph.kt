@@ -273,7 +273,9 @@ object BrainGraph {
             register(com.jarvis.tools.NotesTool(PrefsNoteBook(ctx)))
             register(com.jarvis.tools.appActionTool(ctx))
             register(
-                com.jarvis.brain.CustomRoutineTool(customRoutines, PrefsEventRoutines(ctx)) { alias, app ->
+                com.jarvis.brain.CustomRoutineTool(customRoutines, PrefsEventRoutines(ctx), reservedName = { name ->
+                    com.jarvis.core.routines.ReadyRoutineParser.parse(name) != null || PrefsReadyRoutines(ctx).aliases().containsKey(name)
+                }) { alias, app ->
                     val launcher = LauncherTool(ctx)
                     val pkg = launcher.resolvePackage(app) ?: return@CustomRoutineTool null
                     com.jarvis.tools.AppAliases(ctx).add(alias, pkg)
@@ -474,6 +476,7 @@ object BrainGraph {
             dialogue = DialogueResponder(
                 ctx,
                 JarvisSettings.persona(ctx),
+                assistantName = { JarvisSettings.assistantName(ctx) },
                 chatLlm = {
                     com.jarvis.brain.aiprovider.RoutedChatLlmEngine(
                         localProvider = { chatLlmOrNull(ctx) },
@@ -482,6 +485,7 @@ object BrainGraph {
                         preferCloud = {
                             JarvisSettings.preferCloudLlm(ctx) && JarvisSettings.cloudConfigured(ctx)
                         },
+                        cloudKeySaved = { JarvisSettings.cloudConfigured(ctx) },
                         complexity = {
                             when (JarvisSettings.chatProfile(ctx)) {
                                 "QUALITY" -> com.jarvis.brain.aiprovider.AIRequestComplexity.COMPLEX
@@ -522,6 +526,7 @@ object BrainGraph {
                 memory2 = memory2Store(),
                 toolDiscovery = toolDiscovery,
                 phoneContext = { com.jarvis.core.companion.PhoneContextBus.current() },
+                assistantName = { JarvisSettings.assistantName(ctx) },
             ),
             chatPersona = { JarvisSettings.persona(ctx) },
             chatProfile = { JarvisSettings.chatProfile(ctx) },
@@ -546,6 +551,10 @@ object BrainGraph {
             },
             confirmationStyle = com.jarvis.core.nlp.JarvisStyle::confirmation,
             customRoutine = customRoutines::steps,
+            personalAccepts = { FreeCommands.accepts(ctx, it) },
+            personalCommands = { request, execute -> FreeCommands.handle(ctx, request, execute) },
+            onToolCompleted = { request, call, result -> FreeCommands.observeTool(ctx, request, call, result) },
+            stripAddress = { com.jarvis.core.nlp.AssistantIdentity.stripAddress(it, JarvisSettings.assistantName(ctx), JarvisSettings.wakeWord(ctx)) },
         )
         cached = orchestrator
         orchestrator
@@ -580,14 +589,22 @@ object BrainGraph {
     fun preloadChatModel(context: Context) {
         val app = context.applicationContext
         if (!JarvisSettings.chatPreloadEnabled(app)) return
-        if (chatModelFile(app) == null) return
-        // На телефонах с малой памятью модель загрузится при первом вопросе, а не при каждом запуске.
-        if (totalRamMb(app) < PRELOAD_MIN_RAM_MB) {
-            android.util.Log.i("Jarvis.ChatLlm", "eager preload skipped: low RAM")
-            return
-        }
+        // Проверки — тоже в фоне: getExternalFilesDir() ходит в StorageManager и на
+        // медленных телефонах держал главный поток секундами (зависание при запуске).
         Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            if (chatModelFile(app) == null) return@Thread
+            // На телефонах с малой памятью модель загрузится при первом вопросе, а не при каждом запуске.
+            if (totalRamMb(app) < PRELOAD_MIN_RAM_MB) {
+                android.util.Log.i("Jarvis.ChatLlm", "eager preload skipped: low RAM")
+                return@Thread
+            }
+            // Прошлый процесс убит за память (vivo single-cleaner и др.): ещё 400 МБ весов при старте
+            // дают цикл «запуск → убийство». Модель загрузится при первом вопросе.
+            if (lastExitWasLowMemory(app)) {
+                android.util.Log.i("Jarvis.ChatLlm", "eager preload skipped: previous run killed for memory")
+                return@Thread
+            }
             android.util.Log.i("Jarvis.ChatLlm", "eager preload…")
             runCatching {
                 (chatLlmOrNull(app) as? LlamaChatLlmEngine)?.preload()
@@ -609,6 +626,7 @@ object BrainGraph {
             val entries = com.jarvis.core.storage.ConversationJournal.recent(
                 limit = com.jarvis.core.storage.RetentionPolicy.CONTEXT_RECENT_LIMIT,
                 maxAgeMs = com.jarvis.core.storage.RetentionPolicy.RECENT_WINDOW_MS,
+                forContext = true,
             )
             entries.forEach { e ->
                 if (e.role == com.jarvis.core.storage.JarvisSchema.ROLE_USER) {
@@ -720,7 +738,7 @@ object BrainGraph {
     fun chatModelFile(context: Context): File? {
         // Локальная модель уронила приложение на этом телефоне: работаем через облако.
         if (NativeGuard.isOff(context, NativeGuard.LLAMA)) return null
-        val root = context.getExternalFilesDir(null) ?: return null
+        val root = externalFilesRoot(context) ?: return null
         val preferred = JarvisSettings.prefs(context).getString("active_chat_model", null)
         val order = buildList {
             if (!preferred.isNullOrBlank()) add(preferred)
@@ -745,8 +763,11 @@ object BrainGraph {
             "Jarvis.LlmBrain",
             "buildBrainRouter llmEnabled=$llmEnabled model=${modelFile?.absolutePath} isFile=${modelFile?.isFile}",
         )
+        // Понимание команд из Rust-ядра — первым (быстро и точно); не поняло или команды нет во Free — как раньше.
+        fun withCore(r: com.jarvis.brain.BrainRouter): com.jarvis.brain.BrainRouter =
+            if (JarvisSettings.coreHearing(context) && FreeCore.available(context)) CoreBrainRouter(context, r) else r
         if (!llmEnabled || modelFile == null || !modelFile.isFile) {
-            return ruleBased
+            return withCore(ruleBased)
         }
         val brain = LlmBrain(
             modelPath = modelFile.absolutePath,
@@ -755,7 +776,7 @@ object BrainGraph {
             cloudAvailable = cloudAvailable,
         )
         llmBrain = brain
-        return brain
+        return withCore(brain)
     }
 
     private fun getLlmModelPath(context: Context): File? {
@@ -768,8 +789,23 @@ object BrainGraph {
         return null
     }
 
+    /** getExternalFilesDir() — IPC к StorageManager; путь не меняется, спрашиваем систему один раз. */
+    @Volatile private var externalRoot: File? = null
+
+    private fun externalFilesRoot(context: Context): File? =
+        externalRoot ?: context.applicationContext.getExternalFilesDir(null)?.also { externalRoot = it }
+
     private const val LLM_MODEL_NAME = "brain.litertlm"
     private const val PRELOAD_MIN_RAM_MB = 6_000L
+
+    private fun lastExitWasLowMemory(context: Context): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 30) return false
+        val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return false
+        return runCatching {
+            am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull()?.reason ==
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY
+        }.getOrDefault(false)
+    }
 
     private fun totalRamMb(context: Context): Long {
         val am = context.getSystemService(android.app.ActivityManager::class.java) ?: return 0

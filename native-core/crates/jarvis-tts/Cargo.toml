@@ -1,0 +1,16 @@
+[package]
+name = "jarvis-tts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Синтез речи: Piper (VITS) на tract + русское произношение на Rust"
+
+[dependencies]
+log.workspace = true
+tract-onnx = "=0.23.9"
+anyhow = "1"
+tract-linalg = { version = "=0.23.9", features = ["multithread-mm"] }
+
+[dev-dependencies]
+hound = "3.5"

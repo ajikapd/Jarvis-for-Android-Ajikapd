@@ -72,6 +72,11 @@ class AssistantOrchestrator(
     private val confirmationStyle: (String) -> String = { it },
     /** Сценарий, заданный голосом: шаги по названию. */
     private val customRoutine: (String) -> List<String>? = { null },
+    private val readyRoutines: ReadyRoutineController? = null,
+    private val personalAccepts: (UserRequest) -> Boolean = { false },
+    private val personalCommands: (UserRequest, (ToolCall) -> AssistantResponse) -> AssistantResponse? = { _, _ -> null },
+    private val onToolCompleted: (UserRequest, ToolCall, com.jarvis.core.common.model.ToolResult) -> Unit = { _, _, _ -> },
+    private val stripAddress: (String) -> String = { it },
 ) {
     private val execution: com.jarvis.core.runtime.ExecutionOrchestrator =
         executionOrchestrator
@@ -97,7 +102,10 @@ class AssistantOrchestrator(
         isGenerationStale: () -> Boolean,
         onSentence: (sentence: String, first: Boolean) -> Boolean,
     ): AssistantResponse? {
+        val request = request.copy(text = stripAddress(request.text))
         if (com.jarvis.core.agent.AppAgentRules.requestedGoal(request.text) != null) return null
+        if (readyRoutines?.accepts(request.text) == true) return null
+        if (personalAccepts(request)) return null
         val pipeline = chatStreamPipeline ?: return null
         if (!isOnlineForAi() || !preferCloudForAi()) return null
 
@@ -111,7 +119,7 @@ class AssistantOrchestrator(
             requestId = request.requestId,
             timestampMillis = request.timestampMillis,
             inputType = request.source.name,
-            inputPreview = request.text.take(80),
+            inputPreview = if (personalAccepts(request)) "[личная команда]" else request.text.take(80),
             interactionLatency = latency,
         )
         lastTrace = trace
@@ -134,10 +142,11 @@ class AssistantOrchestrator(
         applySemanticToTrace(trace, semantic, route)
         if (route != com.jarvis.core.runtime.RouteDecision.CHAT) return null
 
+        readyRoutines?.resetContext()
         rememberUser(normalizedRequest.text)
         state(AssistantState.THINKING)
 
-        val assembled = if (memoryEnabled && llmContextAssembly != null) {
+        val assembled = if (llmContextAssembly != null) {
             latency.contextStartAt = com.jarvis.core.runtime.LatencyClock.elapsedMs()
             val input = llmContextAssembly.gatherInput(
                 userText = normalizedRequest.text,
@@ -146,6 +155,7 @@ class AssistantOrchestrator(
                 cloudMemoryAllowed = cloudMemoryAllowed(),
                 chatProfile = chatProfile(),
                 pendingContext = context,
+                includeMemory = memoryEnabled,
             )
             val a = unifiedContextBuilder.build(input)
             latency.contextEndAt = com.jarvis.core.runtime.LatencyClock.elapsedMs()
@@ -277,7 +287,7 @@ class AssistantOrchestrator(
         chatStreamPipeline?.cancelActive()
     }
 
-    fun process(request: UserRequest): AssistantResponse = styled(processRequest(request))
+    fun process(request: UserRequest): AssistantResponse = styled(processRequest(request.copy(text = stripAddress(request.text))))
 
     /** Стиль только у выполненного действия: разговор и вопросы модель формулирует сама. */
     private fun styled(response: AssistantResponse): AssistantResponse {
@@ -297,11 +307,12 @@ class AssistantOrchestrator(
             requestId = request.requestId,
             timestampMillis = request.timestampMillis,
             inputType = request.source.name,
-            inputPreview = request.text.take(80),
+            inputPreview = if (personalAccepts(request)) "[личная команда]" else request.text.take(80),
             interactionLatency = latency,
         )
         lastTrace = trace
         com.jarvis.core.agent.AppAgentRules.requestedGoal(request.text)?.let { goal ->
+            readyRoutines?.resetContext()
             context.clearPending()
             rememberUser(request.text)
             val call = ToolCall(requestId = request.requestId, toolId = "agent.run", arguments = mapOf("goal" to goal))
@@ -316,8 +327,9 @@ class AssistantOrchestrator(
         val pending = context.pendingAction
         if (pending != null) {
             val text = normalizedRequest.text.lowercase().trim()
-            val fresh = !isYes(text) && !isNo(text) && looksLikeFreshCommand(text, pending)
+            val fresh = !isYes(text) && !isNo(text) && (personalAccepts(request) || looksLikeFreshCommand(text, pending))
             if (!fresh) {
+                readyRoutines?.resetContext()
                 rememberUser(normalizedRequest.text)
                 val resp = handlePending(normalizedRequest, pending, startedAt, trace)
                 return finalizeTrace(resp, trace, startedAt)
@@ -325,13 +337,32 @@ class AssistantOrchestrator(
             context.clearPending()
         }
 
-        rememberUser(normalizedRequest.text)
         state(AssistantState.THINKING)
 
-        translationResponse(normalizedRequest, startedAt, trace)?.let { return finalizeTrace(it, trace, startedAt) }
+        personalCommands(request) { call ->
+            runTool(normalizedRequest, call, startedAt, trace = trace, routeReason = "personal_command")
+        }?.let { result ->
+            state(AssistantState.READY)
+            return finalizeTrace(result, trace, startedAt)
+        }
+
+        rememberUser(normalizedRequest.text)
+
+        translationResponse(normalizedRequest, startedAt, trace)?.let {
+            readyRoutines?.resetContext()
+            return finalizeTrace(it, trace, startedAt)
+        }
+
+        readyRoutines?.handle(request) { call ->
+            runTool(normalizedRequest, call, startedAt, trace = trace, routeReason = "ready_routine")
+        }?.let { result ->
+            rememberReply(result.replyText)
+            state(AssistantState.READY)
+            return finalizeTrace(result, trace, startedAt)
+        }
 
         findRoutine(normalizedRequest.text)?.let { routine ->
-            val done = processCompound(normalizedRequest, routine.steps, startedAt, trace)
+            val done = processCompound(normalizedRequest.copy(source = com.jarvis.core.common.model.RequestSource.AUTOMATION), routine.steps, startedAt, trace)
             val fine = done.status == AssistantResponseStatus.PROCESSED && routine.closing.isNotEmpty()
             if (!fine) return finalizeTrace(done, trace, startedAt)
             val report = routine.report?.let { step ->
@@ -1468,6 +1499,12 @@ class AssistantOrchestrator(
             }
             is com.jarvis.core.runtime.ExecutionOrchestrator.Outcome.Executed -> {
                 val result = outcome.toolResult
+                // Ready routines are already authored by Jarvis. Their own
+                // steps are not independent user choices and must not become
+                // evidence for a newly learned sequence or preference.
+                if (routeReason !in setOf("personal_command", "ready_routine")) {
+                    runCatching { onToolCompleted(request, toolCall, result) }
+                }
                 val verifyLabel = outcome.verification.traceLabel()
                 trace?.verification = verifyLabel
                 JarvisEvents.publish(AssistantEvent.ToolExecuted(result))
@@ -1538,12 +1575,12 @@ class AssistantOrchestrator(
                         }
                         else -> toolCall
                     }
-                    context.lastToolCall = enriched
+                    if (routeReason != "personal_command") context.lastToolCall = enriched
                 }
                 val reply = ResponsePlanner.plan(result)
-                val factRefused = rememberIfFact(request)
+                val factRefused = routeReason != "personal_command" && rememberIfFact(request)
                 val finalReply = if (factRefused) FactExtractor.REFUSAL else reply
-                rememberReply(finalReply)
+                if (routeReason != "personal_command") rememberReply(finalReply)
                 state(AssistantState.READY)
                 return AssistantResponse(
                     requestId = request.requestId,
@@ -1661,7 +1698,7 @@ class AssistantOrchestrator(
         val lat = trace?.interactionLatency
         val tCtx0 = com.jarvis.core.runtime.LatencyClock.elapsedMs()
         lat?.contextStartAt = tCtx0
-        val assembled = if (memoryEnabled && llmContextAssembly != null) {
+        val assembled = if (llmContextAssembly != null) {
             val input = llmContextAssembly.gatherInput(
                 userText = request.text,
                 conversationLines = context.messages,
@@ -1669,6 +1706,7 @@ class AssistantOrchestrator(
                 cloudMemoryAllowed = cloudMemoryAllowed(),
                 chatProfile = chatProfile(),
                 pendingContext = context,
+                includeMemory = memoryEnabled,
             )
             unifiedContextBuilder.build(input)
         } else {
@@ -1813,7 +1851,7 @@ class AssistantOrchestrator(
         route: String? = null,
         routeReason: String? = null,
     ): AssistantResponse {
-        rememberReply(text)
+        if (routeReason != "personal_command") rememberReply(text)
         state(AssistantState.READY)
         return AssistantResponse(
             requestId = request.requestId,

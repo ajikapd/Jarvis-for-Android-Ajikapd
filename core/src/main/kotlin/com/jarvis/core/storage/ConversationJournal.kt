@@ -71,7 +71,11 @@ object ConversationJournal {
 
     fun appendAssistant(text: String): String? = append(JarvisSchema.ROLE_ASSISTANT, text)
 
-    private fun append(role: String, text: String): String? {
+    /** UI can display local commands; only brain-authorized turns seed an LLM. */
+    fun appendUiUser(text: String): String? = append(JarvisSchema.ROLE_USER, text, uiOnly = true)
+    fun appendUiAssistant(text: String): String? = append(JarvisSchema.ROLE_ASSISTANT, text, uiOnly = true)
+
+    private fun append(role: String, text: String, uiOnly: Boolean = false): String? {
         val r = repo ?: return null
         val masked = SensitivityClassifier.mask(text).trim()
         if (masked.isEmpty()) return null
@@ -81,6 +85,7 @@ object ConversationJournal {
         val now = System.currentTimeMillis()
         synchronized(lastLock) {
             if (ConversationDedupe.isDuplicate(lastRole, lastText, lastAt, role, masked, now)) {
+                if (!uiOnly) lastId?.let { id -> executor?.execute { runCatching { r.allowInContext(id, sessionId) } } }
                 return lastId
             }
             val id = UUID.randomUUID().toString()
@@ -90,16 +95,17 @@ object ConversationJournal {
             lastId = id
             val exec = executor
             if (exec == null) return null
-            exec.execute { runCatching { r.append(id, role, masked, sessionId, now) } }
+            val session = if (uiOnly) "ui:$sessionId" else sessionId
+            exec.execute { runCatching { r.append(id, role, masked, session, now) } }
             return id
         }
     }
 
     /** Последние [limit] реплик не старше [maxAgeMs] в хронологическом порядке. */
-    fun recent(limit: Int, maxAgeMs: Long): List<Entry> {
+    fun recent(limit: Int, maxAgeMs: Long, forContext: Boolean = false): List<Entry> {
         val r = repo ?: return emptyList()
         val startedAt = System.currentTimeMillis()
-        val rows = runCatching { r.loadRecent(limit, maxAgeMs) }.getOrDefault(emptyList())
+        val rows = runCatching { r.loadRecent(limit, maxAgeMs, forContext = forContext) }.getOrDefault(emptyList())
         Log.i(TAG, "recent limit=$limit age=${maxAgeMs}ms size=${rows.size} in ${System.currentTimeMillis() - startedAt}ms")
         return rows.map { Entry(it.id, it.role, it.text, it.createdAt, it.keep) }
     }

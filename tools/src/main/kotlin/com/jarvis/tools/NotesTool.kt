@@ -28,7 +28,13 @@ class NotesTool(private val book: NoteBook) : Tool {
         val reply = when (command) {
             is NoteCommand.Add -> {
                 book.add(command.list, command.items)
-                "Записал, сэр."
+                // Список хранится в самом Джарвисе, а не в приложении «Заметки» телефона:
+                // люди проверяли «Заметки», видели пусто и считали, что не записалось.
+                when (command.list) {
+                    NoteParser.SHOPPING -> "Записал в список покупок, сэр. Прочитать: «что в покупках»."
+                    NoteParser.TODO -> "Записал в список дел, сэр. Прочитать: «что в делах»."
+                    else -> "Записал в заметки Джарвиса, сэр. Прочитать: «что в заметках»."
+                }
             }
             is NoteCommand.Read -> NoteSpeech.read(command.list, book.items(command.list))
             is NoteCommand.Remove -> if (book.remove(command.list, command.item)) "Вычеркнул, сэр." else "Такого в списке нет, сэр."

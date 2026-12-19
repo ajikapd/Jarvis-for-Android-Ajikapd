@@ -53,7 +53,7 @@ class OverlayOrbService : Service() {
     private var pod: LinearLayout? = null
     private var status: TextView? = null
     private var expanded = false
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + SafeCoroutines.handler("overlay"))
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -64,10 +64,6 @@ class OverlayOrbService : Service() {
             }
             ACTION_LIVE -> openLive()
         }
-        if (!VoiceController.liveTalk || !Settings.canDrawOverlays(this)) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
         val note = notification()
         val started = runCatching {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -75,6 +71,13 @@ class OverlayOrbService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, note)
             }
+        }
+        // Запуск через startForegroundService() обязывает выйти на передний план, даже если
+        // орб уже не нужен — иначе stopSelf() роняет процесс. Поэтому проверка после startForeground.
+        if (started.isSuccess && (!VoiceController.liveTalk || !Settings.canDrawOverlays(this))) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
         }
         if (started.isFailure) {
             CrashReports.record(this, "орб не смог показаться", started.exceptionOrNull()!!)
@@ -271,7 +274,7 @@ class OverlayOrbService : Service() {
 
     private fun remove() {
         scope.cancel()
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + SafeCoroutines.handler("overlay"))
         root?.let { runCatching { window?.removeView(it) } }
         root = null
         pod = null
@@ -310,7 +313,7 @@ class OverlayOrbService : Service() {
 
         /** Орб существует только во время разговора Live. */
         fun show(context: Context) {
-            if (!VoiceController.liveTalk) return
+            if (!VoiceController.liveTalk || !Settings.canDrawOverlays(context)) return
             val intent = Intent(context, OverlayOrbService::class.java).setAction(ACTION_SHOW)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

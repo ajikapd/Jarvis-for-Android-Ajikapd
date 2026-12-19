@@ -17,6 +17,17 @@ class FollowUpResolverTest {
     }
 
     @Test
+    fun `date question after weather is not a weather patch`() {
+        val weather = ToolCall(requestId = "x", toolId = "weather", arguments = emptyMap())
+        assertNull(FollowUpResolver.resolve("какое сегодня число", weather))
+        assertNull(FollowUpResolver.resolve("Какое сегодня число", weather))
+        assertNull(FollowUpResolver.resolve("сколько сейчас времени", weather))
+        // а настоящие уточнения погоды остаются
+        assertEquals(1, FollowUpResolver.resolve("а завтра", weather)?.arguments?.get("day"))
+        assertEquals(0, FollowUpResolver.resolve("а сегодня?", weather)?.arguments?.get("day"))
+    }
+
+    @Test
     fun `after the flashlight another command is not a flashlight patch`() {
         val torch = ToolCall(requestId = "x", toolId = "flashlight", arguments = mapOf("action" to "on"))
         assertNull(FollowUpResolver.resolve("включи музыку", torch))

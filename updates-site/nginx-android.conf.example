@@ -1,0 +1,13 @@
+# Add inside the EXISTING HTTPS server for jarvis.servermy.ru after backup and review.
+# Publish only this dedicated static directory; do not expose application source/configuration.
+location ^~ /android/ {
+    alias /var/www/jarvis/updates-public/android/;
+    autoindex off;
+    gzip off;
+    default_type application/octet-stream;
+    include /etc/nginx/mime.types;
+    add_header X-Content-Type-Options nosniff always;
+    # JSON revalidation is intentionally short. APK URLs must never be overwritten.
+    if ($uri ~ "\.json$") { add_header Cache-Control "no-cache, max-age=60, must-revalidate" always; }
+    if ($uri ~ "\.apk$") { add_header Cache-Control "public, max-age=31536000, immutable" always; }
+}

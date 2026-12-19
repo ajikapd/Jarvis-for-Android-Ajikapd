@@ -7,6 +7,18 @@ import org.junit.Test
 class DialogueResponderTest {
 
     @Test
+    fun chosenNameIsUsedOfflineAndChangesWithoutRestart() {
+        var name = "Пятница"
+        for (persona in listOf("CLASSIC", "FRIENDLY", "MINIMAL", "DEVELOPER")) {
+            val responder = DialogueResponder(null, persona, assistantName = { name })
+            name = "Пятница"
+            assertTrue(responder.respond("как тебя зовут", emptyList()).contains("Пятница"))
+            name = "Алиса"
+            assertTrue(responder.respond("кто ты", emptyList()).contains("Алиса"))
+        }
+    }
+
+    @Test
     fun templateGreeting_withoutChatLlm() {
         val d = DialogueResponder(null)
         val r = d.respond("привет", emptyList())
@@ -63,7 +75,8 @@ class DialogueResponderTest {
     fun freeChat_withoutModel_hintsDownload() {
         val d = DialogueResponder(null, chatLlm = { null })
         val r = d.respond("расскажи кратко про квантовую физику", emptyList())
-        assertTrue(r.contains("Модели") || r.contains("Qwen") || r.contains("скачай"))
+        // Короткая подсказка ведёт в раздел, где и ключ, и скачивание модели.
+        assertTrue(r.contains("ИИ и модели"))
     }
 
     @Test

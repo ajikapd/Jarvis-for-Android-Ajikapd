@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -153,11 +155,11 @@ class CallTool(private val context: Context) : Tool {
             if (hasCall) {
                 val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$number"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                context.launchActivity(intent)
             } else {
                 val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                context.launchActivity(intent)
             }
             val label = call.arguments["contact"]?.toString()?.takeIf { it.isNotBlank() }
                 ?: match?.name

@@ -34,6 +34,24 @@ data class ChatStreamResult(
     val voiceState: VoiceStreamState = VoiceStreamState.COMPLETED,
 )
 
+/**
+ * Не озвучивать рассуждения модели: с первой служебной английской фразы («User asks…») и до конца
+ * ответа предложения в голос не идут.
+ */
+internal fun leakFiltered(sink: ChatSentenceSink): ChatSentenceSink {
+    var leaked = false
+    var sentFirst = false
+    return ChatSentenceSink { sentence, _ ->
+        if (leaked || com.jarvis.core.llm.LlmOutputPolicy.isReasoningLeak(sentence)) {
+            leaked = true
+            return@ChatSentenceSink true
+        }
+        val first = !sentFirst
+        sentFirst = true
+        sink.onSentence(sentence, first)
+    }
+}
+
 class ChatStreamPipeline(
     private val router: AIRouter,
 ) {
@@ -50,6 +68,7 @@ class ChatStreamPipeline(
         isGenerationStale: () -> Boolean,
         sink: ChatSentenceSink,
     ): ChatStreamResult {
+        @Suppress("NAME_SHADOWING") val sink = leakFiltered(sink)
         val t0 = System.nanoTime()
         val session = VoiceStreamSession(request.requestId, generationId)
         session.transition(VoiceStreamState.STARTING)
@@ -173,7 +192,7 @@ class ChatStreamPipeline(
 
             if (cancelled) {
                 return ChatStreamResult(
-                    fullText = full.toString().trim(),
+                    fullText = com.jarvis.core.llm.LlmOutputPolicy.stripReasoning(full.toString().trim()),
                     streamed = true,
                     ttftMs = ttftMs,
                     ttftKind = ttftKind,
@@ -206,7 +225,7 @@ class ChatStreamPipeline(
             if (failed && sentenceCount > 0) {
                 session.transition(VoiceStreamState.FAILED)
                 return ChatStreamResult(
-                    fullText = full.toString().trim(),
+                    fullText = com.jarvis.core.llm.LlmOutputPolicy.stripReasoning(full.toString().trim()),
                     streamed = true,
                     ttftMs = ttftMs,
                     ttftKind = ttftKind,
@@ -229,7 +248,7 @@ class ChatStreamPipeline(
             }
 
             return ChatStreamResult(
-                fullText = full.toString().trim().ifBlank {
+                fullText = com.jarvis.core.llm.LlmOutputPolicy.stripReasoning(full.toString().trim()).ifBlank {
                     segmenter.allEmitted().joinToString(" ")
                 },
                 streamed = true,
@@ -298,7 +317,7 @@ class ChatStreamPipeline(
             }
             session.transition(VoiceStreamState.COMPLETED)
             return ChatStreamResult(
-                fullText = text,
+                fullText = com.jarvis.core.llm.LlmOutputPolicy.stripReasoning(text),
                 streamed = false,
                 ttftMs = null,
                 ttftKind = TtftKind.NOT_AVAILABLE,

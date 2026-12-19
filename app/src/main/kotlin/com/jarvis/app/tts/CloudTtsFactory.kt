@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.jarvis.app.JarvisSettings
+import com.jarvis.app.VoiceCatalog
 import com.jarvis.core.voice.HybridTtsSynthesizer
 import com.jarvis.core.voice.StreamingTtsBackend
 import com.jarvis.core.voice.StreamingTtsRouter
@@ -33,6 +34,24 @@ object CloudTtsFactory {
     fun cloudBackend(context: Context): StreamingTtsBackend {
         val app = context.applicationContext
         val url = JarvisSettings.ttsCloudBaseUrl(app)
+        if (VoiceCatalog.selectedId(app) == "xenia") {
+            val key = com.jarvis.app.SecureKeyStore(app).getKey("custom_tts").orEmpty()
+            val safeUrl = runCatching { java.net.URI(url) }.getOrNull()?.let {
+                it.host != null && it.userInfo == null && it.query == null && it.fragment == null &&
+                    it.scheme in setOf("http", "https") && (key.isBlank() || it.scheme == "https")
+            } == true
+            return OpenAiSpeechTtsBackend(
+                baseUrlProvider = { if (safeUrl) url else "" },
+                apiKeyProvider = { key },
+                modelProvider = { "silero" },
+                voiceProvider = { "xenia" },
+                online = { safeUrl },
+                requireApiKey = false,
+                responseFormat = "wav",
+                connectTimeoutMs = 2_500,
+                readTimeoutMs = 5_000,
+            )
+        }
         val key = JarvisSettings.ttsCloudApiKey(app)
         if (url.isNotBlank() && key.isNotBlank()) {
             return OpenAiSpeechTtsBackend(
@@ -64,7 +83,8 @@ class HybridTtsBridge(
     voiceDir: String,
     private val localEngine: () -> JarvisTts?,
 ) {
-    private val local = CloudTtsFactory.localBackend(voiceDir, localEngine)
+    private val local = VoiceCatalog.selectedCoreVoice(app)?.let { CoreVoiceTtsBackend(app, it) }
+        ?: CloudTtsFactory.localBackend(voiceDir, localEngine)
     @Volatile private var cloud = CloudTtsFactory.cloudBackend(app)
     @Volatile private var router = StreamingTtsRouter(local, cloud)
     @Volatile private var synth = HybridTtsSynthesizer(router, local, cloud)
@@ -87,7 +107,7 @@ class HybridTtsBridge(
 
     fun routeContext(): TtsRouteContext =
         TtsRouteContext(
-            isOnline = CloudTtsFactory.isOnline(app),
+            isOnline = CloudTtsFactory.isOnline(app) || (VoiceCatalog.selectedId(app) == "xenia" && cloud.availability() == VoiceProviderAvailability.AVAILABLE),
             preference = preference(),
             privacyRestricted = preference() == TtsPreference.LOCAL_ONLY,
             cloudHealthy = cloud.availability() == VoiceProviderAvailability.AVAILABLE,
@@ -105,8 +125,8 @@ class HybridTtsBridge(
     fun voiceConfig(): TtsVoiceConfig =
         TtsVoiceConfig(
             language = "ru-RU",
-            voice = JarvisSettings.ttsCloudVoice(app).ifBlank { "default" },
-            model = JarvisSettings.ttsCloudModel(app),
+            voice = if (VoiceCatalog.selectedId(app) == "xenia") "xenia" else JarvisSettings.ttsCloudVoice(app).ifBlank { "default" },
+            model = if (VoiceCatalog.selectedId(app) == "xenia") "silero" else JarvisSettings.ttsCloudModel(app),
             speakingRate = 1.0f,
             pitch = 1.0f,
             sampleRateHz = 22_050,

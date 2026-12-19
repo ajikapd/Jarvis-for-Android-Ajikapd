@@ -17,6 +17,7 @@ class JarvisTileService : TileService() {
         }
     }
 
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated") // Android 13 and older only accept Intent.
     override fun onClick() {
         val intent = Intent(this, JarvisActivity::class.java).setAction(Intent.ACTION_ASSIST)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)

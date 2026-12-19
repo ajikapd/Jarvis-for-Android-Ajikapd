@@ -1,0 +1,30 @@
+[package]
+name = "jarvis-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Ядро Джарвиса: состояние, события, конвейер (без привязки к Android)"
+
+[features]
+default = []
+pro-adaptive-wake = ["jarvis-wake/adaptive-wake"]
+strict-gigaam = []
+
+[dependencies]
+log.workspace = true
+jarvis-wake = { path = "../jarvis-wake" }
+jarvis-wake-vosk = { path = "../jarvis-wake-vosk" }
+jarvis-vad = { path = "../jarvis-vad" }
+jarvis-audio = { path = "../jarvis-audio" }
+jarvis-voiceid = { path = "../jarvis-voiceid" }
+jarvis-asr = { path = "../jarvis-asr" }
+jarvis-brain = { path = "../jarvis-brain" }
+jarvis-tts = { path = "../jarvis-tts" }
+anyhow = "1"
+libloading = "0.8"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+hound = "3.5"

@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -55,7 +57,7 @@ class FilesTool(private val context: Context) : Tool {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
-            context.startActivity(Intent.createChooser(intent, hit.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.launchActivity(Intent.createChooser(intent, hit.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             ToolResult(
                 call.requestId,
                 definition.id,

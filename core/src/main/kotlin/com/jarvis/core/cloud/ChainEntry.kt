@@ -72,11 +72,11 @@ object DefaultCloudChain {
             baseUrl = GIGACHAT_URL,
             paramCandidates = listOf(emptyMap())
         ),
-        // SafeV OpenAI-compatible API.
+        // LimuAI через OpenAI-совместимый API (провайдер ключа — safev).
         ChainEntry(
             providerId = "safev",
             modelId = SAFEV_MODEL_ID,
-            label = "safev nemotron 3.5 lightning",
+            label = "limuai limu-ai-1.0",
             baseUrl = SAFEV_BASE_URL,
             paramCandidates = listOf(emptyMap())
         )
@@ -84,7 +84,7 @@ object DefaultCloudChain {
 
     const val GIGACHAT_URL = "https://api.giga.chat/v1"
     const val SAFEV_BASE_URL = "https://api.safev.ru/v1"
-    const val SAFEV_MODEL_ID = "nemotron-3-5-lightning"
+    const val SAFEV_MODEL_ID = "limu-ai-1.0"
 
     /** Провайдеры цепочки: ключ любого из них включает облако. */
     val PROVIDERS = setOf("groq", "gemini", "gigachat", "safev")

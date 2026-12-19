@@ -87,17 +87,20 @@ object Skins {
             val id = JarvisSettings.prefs(context).getString(PREMIUM_PREF, PREMIUM[0].id)
             return PREMIUM.firstOrNull { it.id == id } ?: PREMIUM[0]
         }
-        val id = JarvisSettings.prefs(context).getString("ui_skin", "reactor")
+        val id = JarvisSettings.prefs(context).getString(MODERN_PREF, "reactor")
         return ALL.firstOrNull { it.id == id } ?: ALL[0]
     }
 
-    fun set(context: Context, id: String) {
-        val key = if (PREMIUM.any { it.id == id }) PREMIUM_PREF else "ui_skin"
-        JarvisSettings.prefs(context).edit().putString(key, id).apply()
+    /** Сохраняет схему туда, к какому стилю она относится. Id у стилей пересекаются («mark» есть в обоих). */
+    fun set(context: Context, skin: Skin) {
+        JarvisSettings.prefs(context).edit().putString(prefKey(skin), skin.id).apply()
         com.jarvis.app.JarvisWidgetProvider.refresh(context)
     }
 
-    private const val PREMIUM_PREF = "ui_skin_premium"
+    fun prefKey(skin: Skin): String = if (skin.premium) PREMIUM_PREF else MODERN_PREF
+
+    const val PREMIUM_PREF = "ui_skin_premium"
+    const val MODERN_PREF = "ui_skin"
 }
 
 /** Шрифты лежат в assets: начертания берём из вариативных файлов. */

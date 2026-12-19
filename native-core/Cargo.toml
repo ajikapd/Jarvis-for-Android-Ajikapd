@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/jarvis-core", "crates/jarvis-ffi", "crates/jarvis-wake", "crates/jarvis-wake-vosk", "crates/jarvis-vad", "crates/jarvis-audio", "crates/jarvis-voiceid", "crates/jarvis-asr", "crates/jarvis-tts", "crates/jarvis-brain", "uniffi-bindgen"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+log = "0.4"
+uniffi = "=0.32.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Паника не должна валить процесс: uniffi ловит её и отдаёт в Kotlin исключением.
+panic = "unwind"
+strip = "symbols"

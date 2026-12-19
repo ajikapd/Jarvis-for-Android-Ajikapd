@@ -28,6 +28,10 @@ sealed interface AssistantEvent {
 
     data class ToolExecuted(val result: ToolResult) : AssistantEvent
 
+    data class ReadyRoutineUpdated(val result: com.jarvis.core.routines.ReadyRoutineResult) : AssistantEvent
+    data object PersonalCommandsChanged : AssistantEvent
+    data class FollowUpWindow(val untilElapsed: Long, val hint: String) : AssistantEvent
+
     data class Error(
         val source: String,
         val message: String,

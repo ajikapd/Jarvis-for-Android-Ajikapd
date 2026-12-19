@@ -1,0 +1,26 @@
+[package]
+name = "jarvis-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Привязки ядра к Kotlin через uniffi"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "jarvis_ffi"
+
+[features]
+default = []
+pro-adaptive-wake = ["jarvis-core/pro-adaptive-wake"]
+strict-gigaam = ["jarvis-core/strict-gigaam"]
+
+[dependencies]
+jarvis-core = { path = "../jarvis-core" }
+jarvis-brain = { path = "../jarvis-brain" }
+log.workspace = true
+uniffi.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Без фильтра по регулярным выражениям: он тянет regex и раздувает библиотеку.
+android_logger = { version = "0.15", default-features = false }

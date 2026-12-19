@@ -1,6 +1,8 @@
 package com.jarvis.app
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -67,6 +69,7 @@ class HudViewfinderView @JvmOverloads constructor(
     }
 
     private fun openCamera() {
+        if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
         val textureSurface = texture.surfaceTexture ?: return
         closeCamera()
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager

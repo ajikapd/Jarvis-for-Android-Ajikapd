@@ -72,13 +72,16 @@ class ConversationRepository(private val helper: JarvisDb) {
         limit: Int,
         maxAgeMs: Long,
         now: Long = System.currentTimeMillis(),
+        forContext: Boolean = false,
     ): List<Message> {
         if (limit <= 0) return emptyList()
         val from = now - maxAgeMs
         val out = ArrayList<Message>(limit)
         helper.readableDatabase.rawQuery(
             "SELECT id, session_id, role, text, created_at, keep FROM conversation_messages " +
-                "WHERE created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                "WHERE created_at >= ? " +
+                (if (forContext) "AND session_id NOT LIKE 'ui:%' " else "") +
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
             arrayOf(from.toString(), limit.toString()),
         ).use { c ->
             while (c.moveToNext()) {
@@ -94,6 +97,12 @@ class ConversationRepository(private val helper: JarvisDb) {
         }
         out.reverse()
         return out
+    }
+
+    /** A normal orchestrator turn authorizes use in conversation context. */
+    fun allowInContext(id: String, session: String) {
+        helper.writableDatabase.update(JarvisSchema.TABLE_MESSAGES,
+            ContentValues().apply { put("session_id", session) }, "id = ?", arrayOf(id))
     }
 
     fun setKeep(id: String, keep: Boolean): Boolean {

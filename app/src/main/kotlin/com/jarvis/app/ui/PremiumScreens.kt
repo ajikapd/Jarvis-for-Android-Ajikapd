@@ -74,7 +74,7 @@ class PremiumChatScreen(host: JarvisActivity) : Screen(host) {
     private val list = host.column(10)
     private val scroller = scroll(list) as ScrollView
     private val input = EditText(host).apply {
-        hint = "Написать Джарвису…"
+        hint = "Написать: ${com.jarvis.app.JarvisSettings.assistantName(host)}…"
         setHintTextColor(skin.muted)
         setTextColor(skin.text)
         textSize = 14f
@@ -87,7 +87,7 @@ class PremiumChatScreen(host: JarvisActivity) : Screen(host) {
         setOnEditorActionListener { _, _, _ -> submit(); true }
     }
 
-    override fun meta(): String = "СЕССИЯ · ${ConversationStore.all().size} РЕПЛИК · ${if (host.isOn) "ОНЛАЙН" else "ВЫКЛЮЧЕН"}"
+    override fun meta(): String = ConversationStore.all().size.let { n -> "СЕССИЯ · $n ${ruWord(n, "РЕПЛИКА", "РЕПЛИКИ", "РЕПЛИК")} · ${if (host.isOn) "ОНЛАЙН" else "ВЫКЛЮЧЕН"}" }
 
     private val head = FrameLayout(host)
     private var lastCore: ParticleCoreView? = null
@@ -172,7 +172,7 @@ class PremiumChatScreen(host: JarvisActivity) : Screen(host) {
         val core = host.miniCore(skin, 26, live = last, mode = if (last) coreMode(host.assistantState) else ParticleCoreView.Mode.IDLE)
         if (last) lastCore = core
         who.addView(core)
-        who.addView(host.monoLabel("JARVIS · ${hm(b.atMs)}", 9f, skin.muted).apply { maxLines = 1 }, lp(-2, -2))
+        who.addView(host.monoLabel("${com.jarvis.app.JarvisSettings.assistantName(host).uppercase()} · ${hm(b.atMs)}", 9f, skin.muted).apply { maxLines = 1 }, lp(-2, -2))
         box.addView(who, lp(-2, -2))
         box.addView(host.label(b.text, 13.5f, skin.text, Fonts.body(host, 500)).apply { maxWidth = maxBubble() }, lp(-2, -2))
         // Трасса: настоящие вызовы инструментов между вопросом и этим ответом.
@@ -207,6 +207,7 @@ class PremiumChatScreen(host: JarvisActivity) : Screen(host) {
     override fun onShow() = onData()
 
     override fun onData() {
+        input.hint = "Написать: ${com.jarvis.app.JarvisSettings.assistantName(host)}…"
         head.removeAllViews()
         head.addView(header("Диалог", false))
         list.removeAllViews()
@@ -217,6 +218,7 @@ class PremiumChatScreen(host: JarvisActivity) : Screen(host) {
                 addView(host.miniCore(skin, 140, live = true, mode = coreMode(host.assistantState)).also { lastCore = it })
                 addView(host.label("Здесь будет ваш разговор с Джарвисом, голосом и текстом.", 14f, skin.muted, gravity = Gravity.CENTER))
             })
+            com.jarvis.app.ReadyRoutineResults.all().lastOrNull()?.let { list.addView(host.readyResultCard(it)) }
             return
         }
         var lastDay = -1
@@ -232,6 +234,7 @@ class PremiumChatScreen(host: JarvisActivity) : Screen(host) {
                 else -> list.addView(host.monoLabel(b.text, 9.5f, skin.muted).apply { gravity = Gravity.CENTER }, lp())
             }
         }
+        com.jarvis.app.ReadyRoutineResults.all().lastOrNull()?.let { list.addView(host.readyResultCard(it)) }
         scroller.post { scroller.fullScroll(View.FOCUS_DOWN) }
     }
 
@@ -382,7 +385,7 @@ class PremiumMemoryScreen(host: JarvisActivity) : Screen(host) {
         val talks = ConversationStore.all().filter { it.role == ConversationStore.Bubble.Role.USER }
         graph.bind(facts.map { it.text })
         count.text = facts.size.toString()
-        countSub.text = "ФАКТОВ · ${talks.size} РЕПЛИК"
+        countSub.text = "${ruWord(facts.size, "ФАКТ", "ФАКТА", "ФАКТОВ")} · ${talks.size} ${ruWord(talks.size, "РЕПЛИКА", "РЕПЛИКИ", "РЕПЛИК")}"
         body.removeAllViews()
         when (tab) {
             0 -> {
@@ -433,7 +436,7 @@ class PremiumSkillsScreen(host: JarvisActivity) : Screen(host) {
     private var open: String? = null
     private var query = ""
 
-    override fun meta(): String = "${AssistantCapabilities.ALL.size} КОМАНД · ${groups.size} МОДУЛЕЙ"
+    override fun meta(): String = "${AssistantCapabilities.ALL.size} ${ruWord(AssistantCapabilities.ALL.size, "КОМАНДА", "КОМАНДЫ", "КОМАНД")} · ${groups.size} ${ruWord(groups.size, "МОДУЛЬ", "МОДУЛЯ", "МОДУЛЕЙ")}"
 
     override val view: View = host.column().apply {
         addView(header("Навыки", false))
@@ -577,5 +580,17 @@ class PremiumSkillsScreen(host: JarvisActivity) : Screen(host) {
         )
         const val SEARCH = "M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM20 20l-4-4"
         const val CODE = "M9 4 4 9l5 5M15 10l5 5-5 5"
+    }
+}
+
+
+/** Русское склонение после числа: 1 факт, 2 факта, 5 фактов. */
+internal fun ruWord(n: Int, one: String, few: String, many: String): String {
+    val m10 = n % 10
+    val m100 = n % 100
+    return when {
+        m10 == 1 && m100 != 11 -> one
+        m10 in 2..4 && m100 !in 12..14 -> few
+        else -> many
     }
 }

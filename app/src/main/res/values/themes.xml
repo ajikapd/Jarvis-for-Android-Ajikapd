@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Jarvis" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.Jarvis" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">#F3BB58</item>
         <item name="colorPrimaryDark">#D99738</item>
         <item name="colorSecondary">#62E9F4</item>
         <item name="colorAccent">#62E9F4</item>
+        <item name="colorSurface">#171922</item>
+        <item name="colorOnSurface">#F4F6FC</item>
+        <item name="colorOnSurfaceVariant">#B8C0D0</item>
+        <item name="colorSurfaceVariant">#272B36</item>
+        <item name="colorError">#FF746F</item>
         <item name="android:statusBarColor">#03060B</item>
         <item name="android:navigationBarColor">#03060B</item>
         <item name="android:windowBackground">#03060B</item>
@@ -30,6 +35,10 @@
     </style>
 
     <style name="Theme.Jarvis.Light" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorSurface">#F7F8FB</item>
+        <item name="colorOnSurface">#1A1F28</item>
+        <item name="colorOnSurfaceVariant">#505B6B</item>
+        <item name="colorSurfaceVariant">#E7EBF1</item>
         <item name="colorPrimary">#C4892A</item>
         <item name="colorSecondary">#2FB9CA</item>
         <item name="android:statusBarColor">#F4F1EA</item>

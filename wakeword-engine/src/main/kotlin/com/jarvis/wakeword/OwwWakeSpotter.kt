@@ -81,7 +81,11 @@ class OwwWakeSpotter(
      * @param samples PCM ≈[-1,1] из AudioCapture
      * @return true при wake; после HIT — disarm до [armForNextWake]
      */
-    fun process(samples: FloatArray): Boolean {
+    fun process(samples: FloatArray): Boolean = synchronized(ortLock) {
+        if (closed) false else processLocked(samples)
+    }
+
+    private fun processLocked(samples: FloatArray): Boolean {
         if (samples.isEmpty()) return false
 
         // OWW ждёт float в шкале int16; без toInt — меньше потери на тихой речи.
@@ -146,22 +150,28 @@ class OwwWakeSpotter(
      * Во время cooldown [process] продолжает копить новый звук.
      */
     fun armForNextWake(cooldownMs: Long = POST_SESSION_COOLDOWN_MS) {
-        features.reset()
-        framesSinceStart = 0
-        aboveCount = 0
-        lastScore = 0f
-        peakScore = 0f
-        armAfterMs = System.currentTimeMillis() + cooldownMs.coerceAtLeast(0L)
-        armed = true
+        synchronized(ortLock) {
+            if (closed) return
+            features.reset()
+            framesSinceStart = 0
+            aboveCount = 0
+            lastScore = 0f
+            peakScore = 0f
+            armAfterMs = System.currentTimeMillis() + cooldownMs.coerceAtLeast(0L)
+            armed = true
+        }
         Log.i(TAG, "armed for next wake cooldown=${cooldownMs}ms thr=$threshold")
     }
 
     fun reset() {
-        features.reset()
-        framesSinceStart = 0
-        aboveCount = 0
-        lastScore = 0f
-        peakScore = 0f
+        synchronized(ortLock) {
+            if (closed) return
+            features.reset()
+            framesSinceStart = 0
+            aboveCount = 0
+            lastScore = 0f
+            peakScore = 0f
+        }
     }
 
     private fun predictScore(prepared: Int): Float {
@@ -216,12 +226,24 @@ class OwwWakeSpotter(
         }
     }
 
+    /**
+     * Закрытие из потока остановки голоса, пока поток микрофона ещё в [process]:
+     * раньше нативный onnxruntime падал (SIGABRT, «mutex on destroyed»). Теперь
+     * закрытие ждёт конца текущего кадра, а после него [process] ничего не делает.
+     */
     override fun close() {
-        runCatching { features.close() }
-        runCatching { clfSession.close() }
-        runCatching { embSession.close() }
-        runCatching { melSession.close() }
+        synchronized(ortLock) {
+            if (closed) return
+            closed = true
+            runCatching { features.close() }
+            runCatching { clfSession.close() }
+            runCatching { embSession.close() }
+            runCatching { melSession.close() }
+        }
     }
+
+    private val ortLock = Any()
+    @Volatile private var closed = false
 
     companion object {
         private const val TAG = "Jarvis.KWS"

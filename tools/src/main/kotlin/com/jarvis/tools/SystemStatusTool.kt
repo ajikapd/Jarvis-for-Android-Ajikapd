@@ -31,7 +31,14 @@ class SystemStatusTool(private val context: Context) : Tool {
     )
 
     override fun execute(call: ToolCall): ToolResult = try {
-        ToolResult(call.requestId, definition.id, ToolResultStatus.SUCCESS, SystemStatusReport.format(snapshot()))
+        val snap = snapshot()
+        // «сколько заряда» — только заряд, «сколько памяти» — только память, иначе весь отчёт.
+        val text = when (call.arguments["focus"]?.toString()) {
+            "battery" -> "Заряд ${snap.batteryPercent}%" + (if (snap.charging) ", заряжается" else "") + ", сэр."
+            "storage" -> "Свободно ${snap.freeStorageGb} ГБ памяти, сэр."
+            else -> SystemStatusReport.format(snap)
+        }
+        ToolResult(call.requestId, definition.id, ToolResultStatus.SUCCESS, text)
     } catch (t: Throwable) {
         ToolResult(call.requestId, definition.id, ToolResultStatus.FAILED, "Не удалось снять показания: ${t.message}")
     }

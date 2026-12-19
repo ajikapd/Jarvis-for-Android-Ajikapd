@@ -53,7 +53,7 @@ class JarvisService : Service() {
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e("JarvisService", "background task failed", e) })
 
     override fun onCreate() {
         super.onCreate()

@@ -1,5 +1,7 @@
 package com.jarvis.tools
 
+import com.jarvis.screencontrol.launchActivity
+
 import android.content.Context
 import android.content.Intent
 import android.media.RingtoneManager
@@ -10,6 +12,7 @@ import android.provider.AlarmClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Log
+import java.util.Calendar
 import com.jarvis.core.common.Tool
 import com.jarvis.core.common.model.OnlineRequirement
 import com.jarvis.core.common.model.ParameterType
@@ -22,7 +25,7 @@ import com.jarvis.core.common.model.ToolResultStatus
 
 /**
  * Таймер. Запускает обратный отсчёт и вибрирует по истечении.
- * SAFE, локально, без разрешений. Таймер сбрасывается при перезапуске сервиса.
+ * Таймер сохраняется и планируется AlarmManager; системные будильники передаются Часам.
  */
 class TimerTool(private val context: Context) : Tool {
 
@@ -51,17 +54,7 @@ class TimerTool(private val context: Context) : Tool {
         onlineRequirement = OnlineRequirement.LOCAL_ONLY
     )
 
-    /** Время срабатывания активного таймера, 0 — таймера нет. */
-    @Volatile private var endsAtMs = 0L
-
     @Volatile private var stopwatchStartedAt = 0L
-
-    private val endRunnable = Runnable {
-        endsAtMs = 0L
-        vibrate(3000L)
-        ring()
-        Log.d(TAG, "timer finished")
-    }
 
     override fun execute(call: ToolCall): ToolResult {
         when (call.arguments["action"]?.toString()) {
@@ -84,9 +77,8 @@ class TimerTool(private val context: Context) : Tool {
             )
         }
 
-        handler.removeCallbacks(endRunnable)
-        handler.postDelayed(endRunnable, totalMs)
-        endsAtMs = SystemClock.elapsedRealtime() + totalMs
+        val schedule = try { DurableTimer.change(context, call.arguments["action"]?.toString(), totalMs / 1000) }
+        catch (e: Exception) { return ToolResult(call.requestId, definition.id, ToolResultStatus.FAILED, e.message ?: "Не удалось сохранить таймер.") }
 
         val label = if (minutes > 0) {
             if (seconds > 0) "$minutes мин $seconds сек" else "$minutes мин"
@@ -97,20 +89,19 @@ class TimerTool(private val context: Context) : Tool {
             requestId = call.requestId,
             toolId = definition.id,
             status = ToolResultStatus.SUCCESS,
-            message = "Таймер: $label.",
+            message = when (call.arguments["action"]) { "add" -> "Добавил $label. Осталось ${(DurableTimer.remaining(context) + 999) / 1000} сек."; "correct" -> "Изменил длительность на $label."; else -> "Таймер: $label." },
+            data = mapOf("timer_id" to schedule.id, "end_wall" to schedule.endWall, "end_elapsed" to schedule.endElapsed),
         )
     }
 
     private fun cancel(call: ToolCall): ToolResult {
-        val had = endsAtMs != 0L
-        handler.removeCallbacks(endRunnable)
-        endsAtMs = 0L
+        val had = DurableTimer.cancel(context)
         return done(call, if (had) "Таймер отменён." else "Таймер не запущен.")
     }
 
     private fun status(call: ToolCall): ToolResult {
-        val left = endsAtMs - SystemClock.elapsedRealtime()
-        if (endsAtMs == 0L || left <= 0) return done(call, "Таймер не запущен.")
+        val left = DurableTimer.remaining(context)
+        if (left <= 0) return done(call, "Таймер не запущен.")
         val seconds = (left + 999) / 1000
         val text = if (seconds >= 60) "${seconds / 60} мин ${seconds % 60} сек" else "$seconds сек"
         return done(call, "Осталось $text.")
@@ -123,19 +114,39 @@ class TimerTool(private val context: Context) : Tool {
         if (hour == null || hour !in 0..23 || minute !in 0..59) {
             return ToolResult(call.requestId, definition.id, ToolResultStatus.AMBIGUOUS, "На какое время?")
         }
+        val days = (call.arguments["days"] as? Number)?.toInt() ?: 0
+        val daily = call.arguments["daily"] as? Boolean ?: false
+        val repeat = calendarDays(days, daily)
         return try {
-            context.startActivity(
-                Intent(AlarmClock.ACTION_SET_ALARM)
-                    .putExtra(AlarmClock.EXTRA_HOUR, hour)
-                    .putExtra(AlarmClock.EXTRA_MINUTES, minute)
-                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            done(call, "Будильник на %d:%02d.".format(hour, minute))
+            val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+                .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (repeat.isNotEmpty()) intent.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(repeat))
+            context.launchActivity(intent)
+            val tail = when {
+                daily || days == 0b111_1111 -> " Каждый день."
+                days == 0b001_1111 -> " По будням."
+                days == 0b110_0000 -> " По выходным."
+                days != 0 -> " По дням недели."
+                else -> ""
+            }
+            done(call, "Будильник на %d:%02d.%s".format(hour, minute, tail))
         } catch (t: Throwable) {
             Log.w(TAG, "alarm failed: ${t.message}", t)
             ToolResult(call.requestId, definition.id, ToolResultStatus.FAILED, "Не удалось поставить будильник.")
         }
+    }
+
+    /** Маска дней (Пн = бит 0) → дни для системных «Часов» (Calendar.MONDAY = 2 … SUNDAY = 1). */
+    private fun calendarDays(days: Int, daily: Boolean): List<Int> {
+        if (daily) return listOf(
+            Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY,
+            Calendar.FRIDAY, Calendar.SATURDAY, Calendar.SUNDAY,
+        )
+        return (0..6).filter { days and (1 shl it) != 0 }
+            .map { if (it == 6) Calendar.SUNDAY else it + Calendar.MONDAY }
     }
 
     /** Системные часы сами спросят, какой будильник снять, если их несколько. */
@@ -146,21 +157,38 @@ class TimerTool(private val context: Context) : Tool {
         return done(call, "Ближайший будильник ${com.jarvis.core.reminder.ReminderSpeech.whenPhrase(at, java.time.LocalDateTime.now())}, сэр.")
     }
 
+    /**
+     * Отмена будильника в Free (вариант «гибрид»): ставим в системные «Часы», а для отмены
+     * открываем их список + честный статус. Android не даёт программно снять запланированный
+     * системный будильник, поэтому НЕ обещаем авто-снятие.
+     */
     private fun cancelAlarm(call: ToolCall): ToolResult = try {
         val alarms = context.getSystemService(android.app.AlarmManager::class.java)
         val before = alarms?.nextAlarmClock?.triggerTime
-        context.startActivity(
-            Intent(AlarmClock.ACTION_DISMISS_ALARM)
-                .putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, AlarmClock.ALARM_SEARCH_MODE_NEXT)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        // Часы могут только открыть список: снятым будильник считаем, если ближайший и правда сменился.
+        // Best-effort: если будильник сейчас звонит, попытаемся его отключить (не отменяет запланированный).
+        runCatching {
+            context.launchActivity(
+                Intent(AlarmClock.ACTION_DISMISS_ALARM)
+                    .putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, AlarmClock.ALARM_SEARCH_MODE_NEXT)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
         Thread.sleep(ALARM_SETTLE_MS)
         val after = alarms?.nextAlarmClock?.triggerTime
-        done(call, if (before != null && before != after) "Будильник снят, сэр." else "Открыл будильники, сэр. Снимите нужный вручную.")
+        val changed = before != null && before != after
+        // Честно открываем список будильников системных «Часов»; пользователь снимает нужный вручную.
+        val listOpened = runCatching {
+            context.launchActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        done(call, buildString {
+            if (before == null) append("Будильников нет, сэр. ")
+            else if (changed) append("Ближайший будильник изменился, сэр. ") // не обещаем точное снятие
+            if (listOpened) append("Открыл список будильников, сэр. Проверьте и снимите нужный вручную.")
+            else append("Снимите будильник в системных Часах вручную, сэр.")
+        })
     } catch (t: Throwable) {
         Log.w(TAG, "alarm cancel failed: ${t.message}", t)
-        ToolResult(call.requestId, definition.id, ToolResultStatus.FAILED, "Не удалось снять будильник.")
+        ToolResult(call.requestId, definition.id, ToolResultStatus.FAILED, "Не удалось открыть будильники, сэр. Снимите вручную.")
     }
 
     private fun stopwatch(call: ToolCall): ToolResult {

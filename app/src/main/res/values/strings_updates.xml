@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updates_about">О приложении</string>
+    <string name="updates_installed_version">Версия %1$s (%2$d)</string>
+    <string name="updates_check">Проверить обновления</string>
+    <string name="updates_close">Закрыть</string>
+    <string name="updates_checking">Проверяем обновления…</string>
+    <string name="updates_current">У вас последняя версия</string>
+    <string name="updates_paused">Обновления временно приостановлены</string>
+    <string name="updates_required">Обновите приложение, чтобы продолжить</string>
+    <string name="updates_available">Доступно обновление</string>
+    <string name="updates_downloading">Скачиваем обновление…</string>
+    <string name="updates_ready">Обновление скачано</string>
+    <string name="updates_permission">Разрешите установку</string>
+    <string name="updates_installer_opened">Установщик Android открыт</string>
+    <string name="updates_error">Не удалось завершить обновление</string>
+    <string name="updates_release_details">Версия %1$s (%2$d) · %3$s</string>
+    <string name="updates_required_reason">Эта версия приложения больше не поддерживается. Установите доступное обновление. Установку нужно подтвердить в системном окне Android.</string>
+    <string name="updates_permission_reason">Разрешите установку для этого приложения в настройках Android. После возврата проверим разрешение снова. Данные приложения удалять не нужно.</string>
+    <string name="updates_installer_reason">Подтвердите установку в системном окне Android. Если вы отменили её, можно повторить. Фактическую версию проверим после установки.</string>
+    <string name="updates_error_retry">Не удалось проверить обновление. Повторите попытку.</string>
+    <string name="updates_progress">Скачано: %1$d%%</string>
+    <string name="updates_update">Обновить</string>
+    <string name="updates_later">Позже — напомнить через 24 часа</string>
+    <string name="updates_cancel_download">Отменить загрузку</string>
+    <string name="updates_install">Установить</string>
+    <string name="updates_open_settings">Открыть настройки Android</string>
+    <string name="updates_not_now">Не сейчас</string>
+    <string name="updates_settings_unavailable">Не удалось открыть настройки. Возможно, установка запрещена политикой устройства. Можно открыть страницу загрузки или обратиться в поддержку.</string>
+    <string name="updates_retry">Повторить</string>
+    <string name="updates_recheck">Проверить доступность заново</string>
+    <string name="updates_continue">Продолжить работу</string>
+    <string name="updates_retry_install">Повторить установку</string>
+    <string name="updates_download_browser">Скачать через браузер</string>
+    <string name="updates_support">Связаться с поддержкой</string>
+    <string name="updates_browser_unavailable">Не удалось открыть браузер. Проверьте, установлен ли браузер, или обратитесь в поддержку.</string>
+</resources>

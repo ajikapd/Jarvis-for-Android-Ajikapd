@@ -5,6 +5,13 @@
   SHA-256 корня: D2:6D:2D:02:31:B7:C3:9F:92:CC:73:85:12:BA:54:10:35:19:E4:40:5D:68:B5:BD:70:3E:97:88:CA:8E:CF:31
 -->
 <network-security-config>
+    <!-- Как в Pro: явно указанный пользователем TTS-сервер может работать в домашней сети по HTTP.
+         Ключ TTS по HTTP не отправляется; TLS по-прежнему проверяет системные сертификаты. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
     <domain-config>
         <domain includeSubdomains="true">giga.chat</domain>
         <domain includeSubdomains="false">ngw.devices.sberbank.ru</domain>

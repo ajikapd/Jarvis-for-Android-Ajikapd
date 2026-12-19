@@ -20,11 +20,14 @@ import com.jarvis.app.ConversationStore
 import com.jarvis.app.PrefsCustomRoutines
 import com.jarvis.app.PrefsEventRoutines
 import com.jarvis.app.PrefsNoteBook
+import com.jarvis.app.PrefsReadyRoutines
+import com.jarvis.app.ReadyRoutineResults
 import com.jarvis.app.VoiceController
 import com.jarvis.core.common.model.ToolCall
 import com.jarvis.core.notes.NoteParser
 import com.jarvis.core.reminder.ReminderSpeech
 import com.jarvis.core.runtime.LatencyStatsStore
+import com.jarvis.core.routines.ReadyMode
 import com.jarvis.screencontrol.JarvisNotificationListenerService
 import com.jarvis.tools.CalendarTool
 import com.jarvis.tools.WeatherTool
@@ -66,7 +69,7 @@ class ChatScreen(host: JarvisActivity) : Screen(host) {
     private val list = host.column(10)
     private val scroller = scroll(list) as ScrollView
     private val input = EditText(host).apply {
-        hint = "Написать Джарвису"
+        hint = "Написать: ${com.jarvis.app.JarvisSettings.assistantName(host)}"
         setHintTextColor(skin.muted)
         setTextColor(skin.text)
         textSize = 15f
@@ -112,12 +115,14 @@ class ChatScreen(host: JarvisActivity) : Screen(host) {
     override fun onShow() = onData()
 
     override fun onData() {
+        input.hint = "Написать: ${com.jarvis.app.JarvisSettings.assistantName(host)}"
         list.removeAllViews()
         val items = ConversationStore.all()
         if (items.isEmpty()) list.addView(host.label("Здесь будет ваш разговор с Джарвисом, голосом и текстом.", 14f, skin.muted))
         items.takeLast(MAX_ITEMS).forEach { b ->
             list.addView(bubble(b.text, b.role == ConversationStore.Bubble.Role.USER))
         }
+        ReadyRoutineResults.all().lastOrNull()?.let { list.addView(host.readyResultCard(it)) }
         scroller.post { scroller.fullScroll(View.FOCUS_DOWN) }
     }
 
@@ -198,14 +203,23 @@ class SkillsScreen(host: JarvisActivity) : Screen(host) {
 class RoutinesScreen(host: JarvisActivity) : Screen(host) {
     private val body = host.column(10)
     private var tab = 0
+    private var readyIds = emptySet<String>()
 
     override val view: View = host.column().apply {
-        addView(header("Рутины", true))
+        addView(header("Сценарии", true))
         addView(host.segment(listOf("Мои", "Рекомендации", "Дела"), tab) { tab = it; render() }.pad(14, 0), lp(h = host.dp(36)).apply { bottomMargin = host.dp(10) })
         addView(scroll(body), lp(h = 0, weight = 1f))
     }
 
-    override fun onShow() = render()
+    override fun onShow() {
+        host.lifecycleScope.launch {
+            val commands = withContext(Dispatchers.IO) { com.jarvis.app.FreeCommands.state(host).optJSONArray("commands") }
+            readyIds = (0 until (commands?.length() ?: 0)).mapNotNull { commands?.optJSONObject(it)?.optString("id") }.toSet()
+            render()
+        }
+    }
+
+    override fun onData() = render()
 
     private fun run(phrase: String) = host.label("Запустить", 12f, skin.onAccent, Fonts.body(host, 700)).apply {
         background = host.glassBg(skin, 14, skin.accent, skin.accent)
@@ -217,6 +231,7 @@ class RoutinesScreen(host: JarvisActivity) : Screen(host) {
         body.removeAllViews()
         when (tab) {
             0 -> {
+                readyRoutines()
                 BUILT_IN.forEach { (title, sub, phrase) -> body.addView(card(title, sub, Ic.CLOCK, run(phrase))) }
                 val own = PrefsCustomRoutines(host)
                 val events = PrefsEventRoutines(host)
@@ -239,6 +254,28 @@ class RoutinesScreen(host: JarvisActivity) : Screen(host) {
             1 -> body.addView(host.label("Пока нет рекомендаций. Когда Джарвис заметит повторяющиеся действия, предложит их здесь.", 14f, skin.muted))
             else -> tasks()
         }
+    }
+
+    private fun readyRoutines() {
+        val store = PrefsReadyRoutines(host)
+        body.addView(card("Мои команды", "Запись, проверка, разовое время, ярлыки и обмен", Ic.BOLT) { com.jarvis.app.FreeCommands.open(host) })
+        body.addView(section("Я собираюсь…"))
+        body.addView(card("Одна фраза — несколько действий", "Скажите: «Джарвис, я собираюсь учиться. Давай на 40 минут». При первом запуске я спрошу, что открыть.", Ic.BOLT))
+        ReadyMode.entries.filter { "builtin.${if (it == ReadyMode.STUDY) "study" else "travel"}" in readyIds }.forEach { mode ->
+            val app = store.app(mode)
+            val detail = when (mode) {
+                ReadyMode.STUDY -> "Таймер на 40 минут + ${app?.label ?: "приложение для учёбы"}"
+                ReadyMode.TRAVEL -> "${app?.label ?: "Выбранный навигатор"} · адрес дома, если сохранён"
+            }
+            body.addView(card(mode.title, detail, Ic.BOLT, run(mode.phrase)))
+            body.addView(card(if (app == null) mode.question else "Приложение: ${app.label}", "Выбрать или изменить", Ic.GRID) {
+                host.pickReadyApp(mode, ::render)
+            })
+        }
+        body.addView(card("Дайте сценарию своё имя", "Сразу после успешного запуска скажите: «Назови это сессия». Потом достаточно: «Джарвис, сессия».", Ic.MIC))
+        body.addView(card("Сохранённые голосовые имена", "Доступны в «Моих командах», включая команды предыдущей версии", Ic.MIC) { com.jarvis.app.FreeCommands.open(host) })
+        ReadyRoutineResults.all().lastOrNull()?.let { body.addView(host.readyResultCard(it)) }
+        body.addView(section("Другие сценарии"))
     }
 
     private fun tasks() {

@@ -34,7 +34,7 @@ object ActionArgumentRules {
                 setOf("query", "city")
             tool == "knowledge" ->
                 setOf("query", "topic", "limit", "exclude_title", "title")
-            tool == "timer" -> setOf("action", "duration", "seconds", "label")
+            tool == "timer" -> setOf("action", "duration", "seconds", "label", "hour", "minute", "days", "daily")
             tool == "calendar" -> setOf("action", "query", "title", "when", "duration")
             tool == "clipboard" -> setOf("action", "text")
             tool == "sms" || tool == "telegram.send" || tool == "phone.call" ->

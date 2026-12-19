@@ -72,6 +72,21 @@ object ActivityFeed {
         }
     }
 
+    /** Понятное название действия для ленты: «Яркость», а не внутреннее «brightness». */
+    fun toolTitle(toolId: String): String = TOOL_TITLES[toolId]
+        ?: TOOL_TITLES.entries.firstOrNull { toolId.startsWith(it.key) }?.value
+        ?: "Действие"
+
+    private val TOOL_TITLES = mapOf(
+        "flashlight" to "Фонарик", "volume" to "Громкость", "brightness" to "Яркость", "timer" to "Таймер",
+        "alarm" to "Будильник", "reminder" to "Напоминание", "launcher" to "Приложение", "music" to "Музыка",
+        "weather" to "Погода", "call" to "Звонок", "sms" to "SMS", "telegram" to "Telegram", "contacts" to "Контакты",
+        "notifications" to "Уведомления", "system.status" to "Состояние", "system" to "Настройки", "calendar" to "Календарь",
+        "memory" to "Память", "lists" to "Списки", "files" to "Файлы", "clipboard" to "Буфер обмена", "camera" to "Камера",
+        "web" to "Интернет", "news" to "Новости", "rates" to "Курсы", "navigation" to "Маршрут", "screen" to "Экран",
+        "ui" to "Экран", "routine" to "Сценарий", "knowledge" to "Справка", "briefing" to "Сводка", "location" to "Место",
+    )
+
     fun formatTime(atMs: Long): String =
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(atMs))
 

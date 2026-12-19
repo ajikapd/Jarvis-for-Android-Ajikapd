@@ -1,16 +1,21 @@
 package com.jarvis.app.companion
 
-import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.jarvis.audio.AudioDeviceClassifier
 import com.jarvis.core.companion.ObservationSource
 import com.jarvis.core.companion.ObservationType
 import com.jarvis.core.companion.PhoneContextBus
@@ -25,6 +30,26 @@ class SystemStateObserver(private val appContext: Context) {
 
     @Volatile
     private var registered = false
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private var headphonesConnected = false
+
+    private val audioCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = refreshHeadphones()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refreshHeadphones()
+    }
+
+    private fun refreshHeadphones(startup: Boolean = false) {
+        if (!registered) return
+        val outputs = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        val connected = outputs.any { AudioDeviceClassifier.isHeadphones(AudioDeviceClassifier.classify(appContext, it)) }
+        if (connected == headphonesConnected) return
+        headphonesConnected = connected
+        emit(
+            if (connected) ObservationType.HEADPHONES_CONNECTED else ObservationType.HEADPHONES_DISCONNECTED,
+            summary = if (connected) "Наушники подключены" else "Наушники отключены",
+            entities = if (startup) mapOf(STARTUP to "true") else emptyMap(),
+        )
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -68,24 +93,6 @@ class SystemStateObserver(private val appContext: Context) {
                         },
                     )
                 }
-                Intent.ACTION_HEADSET_PLUG -> {
-                    val state = intent.getIntExtra("state", 0)
-                    // Начальное значение приходит при регистрации: это состояние, а не событие.
-                    val start = if (isInitialStickyBroadcast) mapOf(STARTUP to "true") else emptyMap()
-                    if (state == 1) {
-                        emit(
-                            ObservationType.HEADPHONES_CONNECTED,
-                            summary = "Наушники подключены",
-                            entities = start,
-                        )
-                    } else {
-                        emit(
-                            ObservationType.HEADPHONES_DISCONNECTED,
-                            summary = "Наушники отключены",
-                            entities = start,
-                        )
-                    }
-                }
                 ConnectivityManager.CONNECTIVITY_ACTION -> {
                     val net = currentNetworkLabel()
                     emit(
@@ -103,13 +110,12 @@ class SystemStateObserver(private val appContext: Context) {
      * не приходят. Подделать их нельзя: действия защищены, отправить может только Bluetooth.
      */
     private val bluetoothReceiver = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)) {
-                BluetoothProfile.STATE_CONNECTED ->
-                    emit(ObservationType.HEADPHONES_CONNECTED, summary = "Bluetooth-наушники подключены")
-                BluetoothProfile.STATE_DISCONNECTED ->
-                    emit(ObservationType.HEADPHONES_DISCONNECTED, summary = "Bluetooth-наушники отключены")
-            }
+            val device = intent?.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+            val kind = AudioDeviceClassifier.bluetooth(device)
+            Log.d(TAG, "Bluetooth ${intent.action}: $kind")
+            refreshHeadphones()
         }
     }
 
@@ -122,13 +128,14 @@ class SystemStateObserver(private val appContext: Context) {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_HEADSET_PLUG)
             @Suppress("DEPRECATION")
             addAction(ConnectivityManager.CONNECTIVITY_ACTION)
         }
         val bluetoothFilter = IntentFilter().apply {
             addAction(BLUETOOTH_A2DP_STATE)
             addAction(BLUETOOTH_HEADSET_STATE)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -142,6 +149,7 @@ class SystemStateObserver(private val appContext: Context) {
         registered = true
         // Начальный снимок
         seedInitialState()
+        audioManager?.registerAudioDeviceCallback(audioCallback, Handler(Looper.getMainLooper()))
         Log.i(TAG, "SystemStateObserver started")
     }
 
@@ -149,6 +157,8 @@ class SystemStateObserver(private val appContext: Context) {
         if (!registered) return
         runCatching { appContext.unregisterReceiver(receiver) }
         runCatching { appContext.unregisterReceiver(bluetoothReceiver) }
+        runCatching { audioManager?.unregisterAudioDeviceCallback(audioCallback) }
+        headphonesConnected = false
         registered = false
         Log.i(TAG, "SystemStateObserver stopped")
     }
@@ -167,16 +177,7 @@ class SystemStateObserver(private val appContext: Context) {
                 ),
             )
         }
-        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        @Suppress("DEPRECATION")
-        val wired = am?.isWiredHeadsetOn == true
-        if (wired) {
-            emit(
-                ObservationType.HEADPHONES_CONNECTED,
-                summary = "Наушники (старт)",
-                entities = mapOf(STARTUP to "true"),
-            )
-        }
+        refreshHeadphones(startup = true)
         val net = currentNetworkLabel()
         emit(
             ObservationType.NETWORK_CHANGED,

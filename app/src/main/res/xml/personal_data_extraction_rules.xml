@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="free-personal-v1.json" />
+        <exclude domain="file" path="free-personal-v1.tmp" />
+        <exclude domain="file" path="command-share/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="free-personal-v1.json" />
+        <exclude domain="file" path="free-personal-v1.tmp" />
+        <exclude domain="file" path="command-share/" />
+    </device-transfer>
+</data-extraction-rules>

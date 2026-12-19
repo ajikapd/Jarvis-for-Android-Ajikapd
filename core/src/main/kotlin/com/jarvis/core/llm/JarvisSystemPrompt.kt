@@ -4,12 +4,13 @@ package com.jarvis.core.llm
  * V2-04: trusted system instructions (не memory, не tool results).
  */
 object JarvisSystemPrompt {
-    const val VERSION = "v2-04.1"
+    const val VERSION = "v2-04.2"
 
     fun build(
         persona: String,
         kind: LlmContextKind,
         budget: LlmContextBudget,
+        assistantName: String = "Джарвис",
     ): String {
         val tone = personaTone(persona)
         val mode = when (kind) {
@@ -27,7 +28,7 @@ object JarvisSystemPrompt {
                 "Ответ ясно и по делу; можно чуть подробнее, но без markdown-списков."
         }
         return buildString {
-            append("Ты Джарвис — голосовой ассистент на Android. ")
+            append("Ты ${com.jarvis.core.nlp.AssistantIdentity.displayName(assistantName)} — голосовой ассистент на Android. ")
             append(tone).append(' ')
             append(mode).append(' ')
             append(length).append(' ')
@@ -51,7 +52,7 @@ object JarvisSystemPrompt {
         "DEVELOPER" ->
             "Тон: технически точный и сухой; термины и статусы уместны, без сюсюканья."
         else ->
-            "Тон: Джарвис, личный дворецкий британской школы: безупречно вежливо, спокойно, " +
+            "Тон: личный дворецкий британской школы: безупречно вежливо, спокойно, " +
                 "с лёгкой сухой иронией. Обращение «сэр» используй изредка, не в каждом ответе. Без восторгов, эмодзи и извинений."
     }
 }

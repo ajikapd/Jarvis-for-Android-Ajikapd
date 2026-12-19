@@ -222,6 +222,8 @@ object ToolCallFactory {
                         if (city != null) put("city", city)
                         if (day != null) put("day", day)
                         if (intent.slots.containsKey("week")) put("week", true)
+                        // «нужен ли зонт» — сначала ответ про зонт
+                        if (intent.slots.containsKey("umbrella") || intent.normalizedText.contains("зонт")) put("umbrella", true)
                     },
                 )
             }
@@ -262,7 +264,7 @@ object ToolCallFactory {
                 ToolCall(requestId = requestId, toolId = "reminder", arguments = slotsToArgs(intent))
 
             IntentType.SYSTEM_STATUS ->
-                ToolCall(requestId = requestId, toolId = "system.status", arguments = emptyMap())
+                ToolCall(requestId = requestId, toolId = "system.status", arguments = slotsToArgs(intent))
 
             IntentType.MUSIC ->
                 ToolCall(requestId = requestId, toolId = "music", arguments = slotsToArgs(intent))
